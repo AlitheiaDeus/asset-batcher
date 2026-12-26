@@ -98,7 +98,13 @@
   </section>
 
   <section>
-    <h2>3. Thumbnail Gallery</h2>
+    <h2>3. Thumbnail Gallery
+      <span style="display:flex;gap:8px;align-items:center">
+        <button onclick="selectAllCards()">Select All</button>
+        <button class="primary" onclick="rerollSelected(false)">Re-roll Selected</button>
+        <button onclick="rerollSelected(true)">Rewrite + Re-roll Selected</button>
+      </span>
+    </h2>
     <div id="gallery" class="gallery"></div>
   </section>
 
@@ -128,6 +134,26 @@
 <script>
 const $ = id => document.getElementById(id);
 let currentState = null, activeItemId = null, hydrated = false;
+const selectedIds = new Set();
+
+function toggleSelect(id, checked) {
+  if (checked) selectedIds.add(id); else selectedIds.delete(id);
+}
+
+function selectAllCards() {
+  const items = currentState?.manifest?.items || [];
+  const allSelected = items.length > 0 && items.every(i => selectedIds.has(i.id));
+  selectedIds.clear();
+  if (!allSelected) items.forEach(i => selectedIds.add(i.id));
+  render(currentState);
+}
+
+async function rerollSelected(reprompt) {
+  if (!selectedIds.size) return;
+  await api('/api/rebake', { ids: Array.from(selectedIds), reprompt });
+  selectedIds.clear();
+  refresh();
+}
 
 async function api(url, body) {
   const res = await fetch(url, body ? { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) } : {});
@@ -231,11 +257,14 @@ function render(s) {
     return `
       <div class="card">
         <div class="thumb" onclick='openModal(${JSON.stringify(it).replace(/'/g,"&#39;")})'>
-          ${file ? `<img src="/output/${file}?v=${it.seed}" loading="lazy" />` : `<span>${it.status}</span>`}
+          ${file ? `<img src="/output/${file}?v=${it.seed}_${it.status}" loading="lazy" />` : `<span>${it.status}</span>`}
         </div>
         <div class="card-meta">
           <div style="display:flex;justify-content:space-between;align-items:center">
-            <span class="badge ${it.status}">${it.status}</span>
+            <label style="display:flex;align-items:center;gap:4px;margin:0;cursor:pointer">
+              <input type="checkbox" style="width:auto" ${selectedIds.has(it.id) ? 'checked' : ''} onchange="toggleSelect('${it.id}', this.checked)" />
+              <span class="badge ${it.status}">${it.status}</span>
+            </label>
             <button style="padding:3px 8px;font-size:11px" onclick="api('/api/rebake',{ids:['${it.id}']}).then(refresh)">Re-roll</button>
           </div>
           <div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${it.raw}</div>

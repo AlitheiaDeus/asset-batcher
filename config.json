@@ -4,7 +4,7 @@
   "comfyui_url": "http://localhost:8188",
   "comfyui_dir": "C:\\Users\\AlitheiaDeus\\DeusLocker\\AI\\ComfyUI",
   "comfyui_python": "C:\\Users\\AlitheiaDeus\\anaconda3\\envs\\comfy\\python.exe",
-  "workflow_file": "workflow.json",
+  "workflow_file": "workflow_moss.json",
   "items_file": "items.txt",
   "manifest_file": "manifest.json",
   "output_dir": "output",
