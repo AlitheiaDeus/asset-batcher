@@ -168,7 +168,18 @@ def load_cfg() -> dict[str, Any]:
 def load_manifest(cfg: dict[str, Any]) -> dict[str, Any] | None:
     p = ROOT / cfg["manifest_file"]
     if p.exists():
-        return batcher.load_json(p)
+        m = batcher.load_json(p)
+        dirty = False
+        for it in m.get("items", []):
+            if it.get("status") == "done" and it.get("output_file"):
+                if not (ROOT / it["output_file"]).exists():
+                    it["status"] = "pending"
+                    it["output_file"] = None
+                    it["elapsed_sec"] = None
+                    dirty = True
+        if dirty:
+            batcher.save_json(p, m)
+        return m
     return None
 
 
@@ -338,11 +349,122 @@ class Handler(BaseHTTPRequestHandler):
             if item_id:
                 for it in manifest["items"]:
                     if it["id"] == item_id:
+                        if "raw" in body:
+                            it["raw"] = str(body["raw"])
                         if "prompt" in body:
                             it["prompt"] = str(body["prompt"])
                         break
             batcher.save_json(ROOT / cfg["manifest_file"], manifest)
             self.send_json({"ok": True})
+            return
+
+        if path == "/api/item/add":
+            manifest = load_manifest(cfg)
+            if not manifest:
+                manifest = {
+                    "style_hint": "",
+                    "style_guide": "",
+                    "width": int(cfg.get("width", 576)),
+                    "height": int(cfg.get("height", 768)),
+                    "items": [],
+                }
+            raw_text = str(body.get("raw", "new asset")).strip() or "new asset"
+            next_num = len(manifest["items"]) + 1
+            item_id = f"{next_num:03d}_{batcher.slugify(raw_text)}"
+            existing_ids = {it["id"] for it in manifest["items"]}
+            while item_id in existing_ids:
+                next_num += 1
+                item_id = f"{next_num:03d}_{batcher.slugify(raw_text)}"
+            new_item = {
+                "id": item_id,
+                "raw": raw_text,
+                "prompt": str(body.get("prompt", "")).strip(),
+                "seed": random.randint(1, 2**31 - 1),
+                "status": "pending",
+                "output_file": None,
+                "elapsed_sec": None,
+                "error": None,
+            }
+            manifest["items"].append(new_item)
+            batcher.save_json(ROOT / cfg["manifest_file"], manifest)
+            append_log(f"[item] Added {item_id}")
+            self.send_json({"ok": True, "item": new_item})
+            return
+
+        if path == "/api/item/delete":
+            item_id = body.get("id")
+            manifest = load_manifest(cfg)
+            if not manifest or not item_id:
+                self.send_json({"ok": False, "error": "Missing manifest or item id"}, 400)
+                return
+            manifest["items"] = [it for it in manifest["items"] if it["id"] != item_id]
+            batcher.save_json(ROOT / cfg["manifest_file"], manifest)
+            append_log(f"[item] Removed {item_id}")
+            self.send_json({"ok": True})
+            return
+
+        if path == "/api/prompts/import":
+            incoming = body.get("items") or []
+            if not isinstance(incoming, list):
+                self.send_json({"ok": False, "error": "Expected a list of items."}, 400)
+                return
+            manifest = load_manifest(cfg)
+            if not manifest:
+                manifest = {
+                    "style_hint": "",
+                    "style_guide": "",
+                    "width": int(cfg.get("width", 576)),
+                    "height": int(cfg.get("height", 768)),
+                    "items": [],
+                }
+            by_id = {it["id"]: it for it in manifest["items"]}
+            unchanged = 0
+            modified = 0
+            added = 0
+            for entry in incoming:
+                if isinstance(entry, str):
+                    eid, eraw, eprompt = None, entry[:60], entry.strip()
+                elif isinstance(entry, dict):
+                    eid = str(entry.get("id") or "").strip() or None
+                    eprompt = str(entry.get("prompt") or "").strip()
+                    eraw = str(entry.get("raw") or eprompt[:60]).strip()
+                else:
+                    continue
+                if not eprompt:
+                    continue
+                if eid and eid in by_id:
+                    existing = by_id[eid]
+                    if existing.get("prompt", "").strip() == eprompt:
+                        unchanged += 1
+                    else:
+                        existing["prompt"] = eprompt
+                        if eraw:
+                            existing["raw"] = eraw
+                        existing["status"] = "pending"
+                        existing["error"] = None
+                        modified += 1
+                else:
+                    next_num = len(manifest["items"]) + 1
+                    new_id = eid or f"{next_num:03d}_{batcher.slugify(eraw or eprompt)}"
+                    while new_id in by_id:
+                        next_num += 1
+                        new_id = f"{next_num:03d}_{batcher.slugify(eraw or eprompt)}"
+                    new_item = {
+                        "id": new_id,
+                        "raw": eraw or eprompt[:60],
+                        "prompt": eprompt,
+                        "seed": random.randint(1, 2**31 - 1),
+                        "status": "pending",
+                        "output_file": None,
+                        "elapsed_sec": None,
+                        "error": None,
+                    }
+                    manifest["items"].append(new_item)
+                    by_id[new_id] = new_item
+                    added += 1
+            batcher.save_json(ROOT / cfg["manifest_file"], manifest)
+            append_log(f"[import] {unchanged} unchanged, {modified} modified, {added} added.")
+            self.send_json({"ok": True, "unchanged": unchanged, "modified": modified, "added": added})
             return
 
         if path == "/api/item/reprompt":

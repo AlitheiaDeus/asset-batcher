@@ -78,26 +78,49 @@ def llm_chat(
     enable_thinking: bool = False,
     max_tokens: int | None = None,
 ) -> str:
-    payload: dict[str, Any] = {
-        "model": cfg.get("lm_studio_model", "local-model"),
-        "temperature": cfg.get("temperature", 0.7),
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    if max_tokens is not None:
-        payload["max_tokens"] = int(max_tokens)
-    if not enable_thinking:
-        payload["reasoning"] = {"effort": "none"}
+    url = cfg["lm_studio_url"]
+    is_native = "/api/v1/chat" in url
+
+    if is_native:
+        payload: dict[str, Any] = {
+            "model": cfg.get("lm_studio_model", "local-model"),
+            "system_prompt": system_prompt,
+            "input": user_prompt,
+            "temperature": cfg.get("temperature", 0.7),
+            "reasoning": "on" if enable_thinking else "off",
+        }
+        if max_tokens is not None:
+            payload["max_output_tokens"] = int(max_tokens)
+    else:
+        payload = {
+            "model": cfg.get("lm_studio_model", "local-model"),
+            "temperature": cfg.get("temperature", 0.7),
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = int(max_tokens)
+
     try:
-        res = http_json(cfg["lm_studio_url"], payload=payload, timeout=cfg.get("timeout_sec", 300))
+        res = http_json(url, payload=payload, timeout=cfg.get("timeout_sec", 300))
     except urllib.error.URLError as e:
         raise RuntimeError(
-            f"Could not reach LM Studio at {cfg['lm_studio_url']}.\n"
+            f"Could not reach LM Studio at {url}.\n"
             f"Start LM Studio Local Server and load a model first.\nDetails: {e}"
         ) from e
-    content = res["choices"][0]["message"]["content"].strip()
+
+    if is_native:
+        chunks = [
+            item.get("content", "")
+            for item in res.get("output", [])
+            if item.get("type") == "message"
+        ]
+        content = "".join(chunks).strip()
+    else:
+        content = res["choices"][0]["message"]["content"].strip()
+
     content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
     return content
 
@@ -357,12 +380,15 @@ def run_bake(
         item["status"] = "baking"
         save_json(manifest_path, manifest)
         log(f"[bake] ({idx}/{len(targets)}) {item['id']} (seed={item['seed']}) ...")
+        t0 = time.time()
         try:
             out_path = comfy_run_one(cfg, workflow_template, item, width, height)
+            elapsed = round(time.time() - t0, 1)
             item["status"] = "done"
             item["output_file"] = str(out_path)
+            item["elapsed_sec"] = elapsed
             item["error"] = None
-            log(f"       -> saved {out_path}")
+            log(f"       -> saved {out_path} ({elapsed}s)")
         except Exception as e:
             item["status"] = "error"
             item["error"] = str(e)
@@ -412,6 +438,78 @@ def cmd_rebake(cfg: dict[str, Any], args: argparse.Namespace) -> None:
     run_bake(cfg, only_ids=matched)
 
 
+def cmd_import(cfg: dict[str, Any], args: argparse.Namespace) -> None:
+    src = Path(args.file)
+    if not src.exists():
+        raise SystemExit(f"File not found: {src}")
+    txt = src.read_text(encoding="utf-8").strip()
+    if not txt:
+        raise SystemExit(f"File is empty: {src}")
+    if txt.startswith("["):
+        incoming = json.loads(txt)
+    else:
+        incoming = [{"prompt": p.strip()} for p in re.split(r"\n\s*\n", txt) if p.strip()]
+
+    manifest_path = Path(cfg["manifest_file"])
+    if manifest_path.exists():
+        manifest = load_json(manifest_path)
+    else:
+        manifest = {
+            "style_hint": "",
+            "style_guide": "",
+            "width": int(cfg.get("width", 576)),
+            "height": int(cfg.get("height", 768)),
+            "items": [],
+        }
+
+    by_id = {it["id"]: it for it in manifest["items"]}
+    unchanged = modified = added = 0
+    for entry in incoming:
+        if isinstance(entry, str):
+            eid, eraw, eprompt = None, entry[:60], entry.strip()
+        elif isinstance(entry, dict):
+            eid = str(entry.get("id") or "").strip() or None
+            eprompt = str(entry.get("prompt") or "").strip()
+            eraw = str(entry.get("raw") or eprompt[:60]).strip()
+        else:
+            continue
+        if not eprompt:
+            continue
+        if eid and eid in by_id:
+            existing = by_id[eid]
+            if existing.get("prompt", "").strip() == eprompt:
+                unchanged += 1
+            else:
+                existing["prompt"] = eprompt
+                if eraw:
+                    existing["raw"] = eraw
+                existing["status"] = "pending"
+                existing["error"] = None
+                modified += 1
+        else:
+            next_num = len(manifest["items"]) + 1
+            new_id = eid or f"{next_num:03d}_{slugify(eraw or eprompt)}"
+            while new_id in by_id:
+                next_num += 1
+                new_id = f"{next_num:03d}_{slugify(eraw or eprompt)}"
+            new_item = {
+                "id": new_id,
+                "raw": eraw or eprompt[:60],
+                "prompt": eprompt,
+                "seed": random.randint(1, 2**31 - 1),
+                "status": "pending",
+                "output_file": None,
+                "elapsed_sec": None,
+                "error": None,
+            }
+            manifest["items"].append(new_item)
+            by_id[new_id] = new_item
+            added += 1
+
+    save_json(manifest_path, manifest)
+    print(f"[import] {unchanged} unchanged · {modified} modified · {added} added -> {manifest_path}")
+
+
 def cmd_status(cfg: dict[str, Any], _args: argparse.Namespace) -> None:
     manifest_path = Path(cfg["manifest_file"])
     if not manifest_path.exists():
@@ -437,6 +535,9 @@ def main() -> None:
     p_rebake.add_argument("ids", nargs="+", help="Item IDs or prefixes (e.g. 001 005)")
     p_rebake.add_argument("--reprompt", action="store_true", help="Re-run Pass 2 LLM prompt expansion too")
 
+    p_import = sub.add_parser("import-prompts", help="Bypass Pass 1/2 by importing a JSON array or blank-line-separated prompts")
+    p_import.add_argument("file", help="Path to JSON or plain-text prompts file")
+
     sub.add_parser("status", help="Show manifest status")
 
     args = parser.parse_args()
@@ -448,6 +549,8 @@ def main() -> None:
         run_bake(cfg)
     elif args.cmd == "rebake":
         cmd_rebake(cfg, args)
+    elif args.cmd == "import-prompts":
+        cmd_import(cfg, args)
     elif args.cmd == "status":
         cmd_status(cfg, args)
 

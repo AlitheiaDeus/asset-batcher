@@ -12,107 +12,181 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
-  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 10; }
-  header h1 { margin: 0; font-size: 18px; letter-spacing: .3px; }
+  body:has(dialog[open]) { overflow: hidden; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 20; }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand h1 { margin: 0; font-size: 16px; letter-spacing: .3px; }
+  .tabs { display: inline-flex; gap: 4px; }
   .pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .pill { font-size: 12px; padding: 5px 11px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); background: #0c0e12; display: inline-flex; align-items: center; gap: 6px; }
+  button.pill-btn { cursor: pointer; }
+  button.pill-btn:hover { border-color: var(--accent); color: var(--text); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); display: inline-block; }
   .pill.up { color: var(--ok); border-color: rgba(115,218,202,.4); }
-  main { max-width: 1280px; margin: 0 auto; padding: 20px; display: grid; gap: 18px; }
+  .pill.up .dot { background: var(--ok); }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px 64px; display: grid; gap: 18px; }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
-  h2 { margin: 0 0 12px; font-size: 15px; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
+  h2 { margin: 0 0 12px; font-size: 15px; color: var(--accent); display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
   label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-  input, select, textarea { width: 100%; background: #0c0e12; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 13px; }
-  textarea { resize: vertical; }
-  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 10px 0; }
+  input, select, textarea { width: 100%; background: #0c0e12; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; font: inherit; font-size: 13px; }
+  textarea { resize: none; line-height: 1.5; overflow-y: hidden; }
+  textarea:focus, input:focus, select:focus { overflow-y: auto; border-color: var(--accent); outline: none; }
+  .items-wrap { position: relative; height: 200px; }
+  .items-wrap textarea { position: absolute; top: 0; left: 0; right: 0; width: 100%; height: 200px; }
+  .items-wrap textarea:focus { z-index: 30; overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,.75); }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 12px 0 4px; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
-  button { background: #232938; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 13px; font-size: 13px; cursor: pointer; }
+  .action-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line); margin-bottom: 10px; }
+  .inline-add { display: none; gap: 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  button { background: #232938; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 12px; font-size: 13px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent); color: #0c0e12; border-color: var(--accent); font-weight: 600; }
   button.danger { border-color: rgba(247,118,142,.5); color: var(--err); }
   button:disabled { opacity: .45; cursor: not-allowed; }
-  .item-row { display: grid; grid-template-columns: 160px 1fr auto; gap: 10px; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); }
+  .item-row { display: grid; grid-template-columns: 24px 120px 260px 1fr 96px; gap: 12px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line); }
+  .row-check { display: flex; justify-content: center; padding-top: 66px; }
+  .row-check input { width: auto; cursor: pointer; }
+  .item-thumb { width: 120px; aspect-ratio: 3 / 4; background: #0c0e12; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 11px; cursor: pointer; }
+  .item-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .item-id { font-size: 12px; color: var(--muted); word-break: break-word; }
+  .row-actions { display: grid; gap: 5px; }
   .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
-  .card { background: #0c0e12; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
-  .thumb { aspect-ratio: 3 / 4; background: #14171f; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; cursor: pointer; overflow: hidden; }
+  .card { background: #0c0e12; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; }
+  .card:hover { border-color: var(--accent); }
+  .thumb { aspect-ratio: 3 / 4; background: #14171f; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; overflow: hidden; }
   .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .card-meta { padding: 8px; display: grid; gap: 6px; }
-  .badge { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
-  .badge.done { color: var(--ok); } .badge.baking { color: var(--warn); } .badge.error { color: var(--err); } .badge.pending { color: var(--muted); }
+  .card-cap { padding: 7px 9px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   pre.logs { margin: 0; background: #0c0e12; border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-size: 12px; max-height: 180px; overflow: auto; color: #b8c0d4; white-space: pre-wrap; }
   dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; max-width: 720px; width: 92vw; padding: 16px; }
   dialog::backdrop { background: rgba(0,0,0,.72); }
   .modal-grid { display: grid; grid-template-columns: 240px 1fr; gap: 14px; }
   .modal-grid img { width: 100%; border-radius: 6px; }
+  #toast { position: fixed; right: 20px; bottom: 20px; background: #232938; color: var(--text); border: 1px solid var(--accent); border-radius: 8px; padding: 8px 14px; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .18s ease; z-index: 100; }
+  #toast.show { opacity: 1; }
+  @media (max-width: 900px) {
+    main { padding: 14px 16px; }
+    .item-row { grid-template-columns: 24px 96px 1fr; }
+    .item-row > textarea { grid-column: 1 / -1; }
+    .row-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; }
+  }
 </style>
 </head>
 <body>
 <header>
-  <h1>asset-batcher studio</h1>
+  <div class="brand">
+    <h1>asset-batcher</h1>
+    <div class="tabs">
+      <button id="tab-studio" class="primary" onclick="switchTab('studio')">Studio</button>
+      <button id="tab-gallery" onclick="switchTab('gallery')">Gallery</button>
+    </div>
+  </div>
   <div class="pills">
-    <span id="pill-lms" class="pill">LM Studio: OFF</span>
-    <span id="pill-comfy" class="pill">ComfyUI: OFF</span>
+    <button id="pill-lms" class="pill pill-btn" onclick="toggleServer('lms')"><span class="dot"></span><span>LMS: OFF</span></button>
+    <button id="pill-comfy" class="pill pill-btn" onclick="toggleServer('comfy')"><span class="dot"></span><span>Comfy: OFF</span></button>
     <span id="pill-job" class="pill">Idle</span>
-    <button onclick="api('/api/lms/start',{}).then(refresh)">Start LMS</button>
-    <button onclick="api('/api/lms/stop',{}).then(refresh)">Kill LMS</button>
-    <button onclick="api('/api/comfy/start',{}).then(refresh)">Start Comfy</button>
-    <button onclick="api('/api/comfy/stop',{}).then(refresh)">Stop Comfy</button>
+    <span id="pill-eta" class="pill">ETA: —</span>
   </div>
 </header>
 
 <main>
-  <section>
-    <h2>1. Setup &amp; Prompt Passes</h2>
-    <label>Base Style Vibe</label>
-    <input id="style-hint" placeholder="stylized digital art cel-shaded pastel 3:4 borderless" />
-    <label style="margin-top:10px">Items (one per line)</label>
-    <textarea id="items-text" rows="5" placeholder="- a man on a scooter with action lines&#10;- frog in a well, with a hat, a business frog"></textarea>
+  <section id="sec-setup">
+    <h2>1. Setup</h2>
+    <label>Style Vibe</label>
+    <textarea id="style-hint" rows="2" placeholder="dark obsidian and antique hammered gold illustration..."></textarea>
+    <label style="margin-top:10px">Item Ideas (one per line)</label>
+    <div class="items-wrap">
+      <textarea id="items-text" onfocus="this.style.height='auto';this.style.height=(this.scrollHeight+4)+'px'" onblur="this.style.height='200px'" placeholder="- a man on a scooter with action lines&#10;- frog in a well, with a hat, a business frog"></textarea>
+    </div>
     <div class="grid-4">
-      <div><label>LM Studio Model</label><select id="lms-model"><option value="sharp-spark-x2.5-4b">sharp-spark-x2.5-4b</option></select></div>
-      <div><label>Resolution (3:4)</label>
-        <select id="resolution">
+      <div>
+        <label>LM Studio Model</label>
+        <div style="display:flex;gap:6px">
+          <select id="lms-model" onchange="saveConfig()"></select>
+          <button type="button" title="Refresh LMS Models" style="padding:0 10px" onclick="loadModels()">↻</button>
+        </div>
+      </div>
+      <div>
+        <label>Resolution (3:4)</label>
+        <select id="resolution" onchange="saveConfig()">
           <option value="512x680">512×680 (fastest)</option>
           <option value="576x768" selected>576×768 (cool default)</option>
           <option value="768x1024">768×1024 (sharp)</option>
         </select>
       </div>
-      <div><label>Cooldown / img (sec)</label><input id="cooldown" type="number" min="0" value="5" /></div>
-      <div><label>Sprint size / rest (sec)</label><div style="display:flex;gap:6px"><input id="sprint-size" type="number" min="0" value="10" /><input id="sprint-rest" type="number" min="0" value="30" /></div></div>
+      <div>
+        <label>Cooldown / img (sec)</label>
+        <input id="cooldown" type="number" min="0" value="5" onchange="saveConfig()" />
+      </div>
+      <div>
+        <label>Sprint size / rest (sec)</label>
+        <div style="display:flex;gap:6px">
+          <input id="sprint-size" type="number" min="0" value="10" onchange="saveConfig()" />
+          <input id="sprint-rest" type="number" min="0" value="30" onchange="saveConfig()" />
+        </div>
+      </div>
     </div>
     <div class="row">
-      <button onclick="saveConfig()">Save Settings</button>
-      <button onclick="loadModels()">Refresh LMS Models</button>
-      <button class="primary" id="btn-init" onclick="runInit()">Run Prompt Passes (P1 Think ON → P2 Think OFF)</button>
+      <button class="primary" id="btn-init" onclick="runInit()">Write Prompts</button>
     </div>
   </section>
 
-  <section>
-    <h2>2. Prompt Preview <span id="preview-count" style="color:var(--muted);font-weight:400"></span></h2>
-    <label>Frozen Style Guide (editable)</label>
-    <textarea id="style-guide" rows="3" onchange="api('/api/item/update',{style_guide:this.value})"></textarea>
-    <div id="preview-list"></div>
-    <div class="row">
-      <button class="primary" id="btn-bake" onclick="api('/api/bake',{}).then(refresh)">Generate Pending (kills LMS first)</button>
-      <button class="danger" onclick="api('/api/stop',{}).then(refresh)">Stop After Current</button>
-    </div>
-  </section>
-
-  <section>
-    <h2>3. Thumbnail Gallery
-      <span style="display:flex;gap:8px;align-items:center">
-        <button onclick="selectAllCards()">Select All</button>
-        <button class="primary" onclick="rerollSelected(false)">Re-roll Selected</button>
-        <button onclick="rerollSelected(true)">Rewrite + Re-roll Selected</button>
+  <section id="sec-preview">
+    <h2>
+      <span>2. Prompt Preview <span id="preview-count" style="color:var(--muted);font-weight:400"></span></span>
+      <span style="display:flex;gap:6px;align-items:center">
+        <button onclick="exportJson()">Export JSON</button>
+        <button onclick="openImportModal()">Import JSON</button>
+        <button onclick="toggleInlineAdd()">+ Add</button>
+        <button id="btn-toggle-preview" onclick="togglePreview()">Collapse</button>
       </span>
     </h2>
+
+    <div class="action-bar">
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="primary" id="btn-bake" onclick="api('/api/bake',{}).then(()=>{toast('Bake started');refresh();})">Bake Pending</button>
+        <button class="danger" onclick="api('/api/stop',{}).then(()=>{toast('Pausing after current');refresh();})">Pause Queue</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button onclick="selectAllCards()">Select All</button>
+        <button id="btn-rebake-sel" onclick="rebakeSelected(false)" disabled>Rebake Selected (0)</button>
+      </div>
+    </div>
+
+    <div id="inline-add" class="inline-add">
+      <input id="new-item-raw" placeholder="Enter new item idea..." onkeydown="if(event.key==='Enter')submitInlineAdd()" />
+      <button class="primary" onclick="submitInlineAdd()">Add</button>
+      <button onclick="toggleInlineAdd(false)">Cancel</button>
+    </div>
+
+    <div id="preview-body">
+      <label>Style Guide (editable)</label>
+      <textarea id="style-guide" rows="3" onchange="api('/api/item/update',{style_guide:this.value}).then(()=>toast('Style guide saved'))"></textarea>
+      <div id="preview-list"></div>
+    </div>
+  </section>
+
+  <section id="sec-gallery" style="display:none">
+    <h2>Gallery</h2>
     <div id="gallery" class="gallery"></div>
   </section>
 
-  <section>
+  <section id="sec-logs">
     <h2>Live Log</h2>
     <pre id="logs" class="logs"></pre>
   </section>
 </main>
+
+<dialog id="import-modal">
+  <div style="display:grid;gap:10px">
+    <strong>Import JSON</strong>
+    <span style="font-size:12px;color:var(--muted)">Paste a JSON array of <code>{"id","prompt"}</code> objects (from <strong>Export JSON</strong>) or plain prompts separated by blank lines. Unchanged IDs are skipped; changed IDs become <code>pending</code>; new entries are added.</span>
+    <textarea id="import-text" rows="12" style="min-height:240px;overflow-y:auto" placeholder='[{"id": "001_...", "prompt": "..."}]'></textarea>
+    <div id="import-result" style="font-size:12px;color:var(--ok)"></div>
+    <div class="row">
+      <button class="primary" onclick="applyImport()">Apply Import</button>
+    </div>
+  </div>
+</dialog>
 
 <dialog id="modal">
   <div class="modal-grid">
@@ -120,24 +194,94 @@
     <div style="display:grid;gap:8px;align-content:start">
       <strong id="m-title"></strong>
       <span id="m-seed" style="font-size:12px;color:var(--muted)"></span>
-      <textarea id="m-prompt" rows="6"></textarea>
+      <textarea id="m-prompt" rows="6" style="min-height:140px;max-height:300px;overflow-y:auto"></textarea>
       <div class="row">
         <button onclick="saveModalPrompt()">Save Prompt</button>
-        <button class="primary" onclick="rebakeModal(false)">Re-roll Seed</button>
-        <button onclick="rebakeModal(true)">Rewrite + Re-roll</button>
-        <button onclick="modal.close()">Close</button>
+        <button onclick="copyImageById(activeItemId)">Copy PNG</button>
+        <button class="primary" onclick="rebakeModal(false)">Rebake</button>
+        <button onclick="rebakeModal(true)">Rewrite + Rebake</button>
       </div>
     </div>
   </div>
 </dialog>
 
+<div id="toast"></div>
+
 <script>
 const $ = id => document.getElementById(id);
-let currentState = null, activeItemId = null, hydrated = false;
+let currentState = null, activeItemId = null, hydrated = false, previewCollapsed = false, lastPreviewSig = '';
 const selectedIds = new Set();
+
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'show';
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => t.className = '', 1800);
+}
+
+async function api(url, body) {
+  const res = await fetch(url, body ? { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) } : {});
+  return res.json();
+}
+
+function switchTab(tab) {
+  const isStudio = tab === 'studio';
+  $('sec-setup').style.display = isStudio ? '' : 'none';
+  $('sec-preview').style.display = isStudio ? '' : 'none';
+  $('sec-logs').style.display = isStudio ? '' : 'none';
+  $('sec-gallery').style.display = isStudio ? 'none' : '';
+  $('tab-studio').className = isStudio ? 'primary' : '';
+  $('tab-gallery').className = isStudio ? '' : 'primary';
+  if (isStudio) autoSizeAll();
+}
+
+async function toggleServer(which) {
+  const up = currentState?.servers?.[which];
+  await api(`/api/${which}/${up ? 'stop' : 'start'}`, {});
+  toast(`${which === 'lms' ? 'LMS' : 'Comfy'} ${up ? 'stopping...' : 'starting...'}`);
+  refresh();
+}
+
+function togglePreview() {
+  previewCollapsed = !previewCollapsed;
+  $('preview-body').style.display = previewCollapsed ? 'none' : '';
+  $('btn-toggle-preview').textContent = previewCollapsed ? 'Expand' : 'Collapse';
+}
+
+function toggleInlineAdd(force) {
+  const bar = $('inline-add');
+  const show = force !== undefined ? force : bar.style.display !== 'flex';
+  bar.style.display = show ? 'flex' : 'none';
+  if (show) $('new-item-raw').focus();
+}
+
+async function submitInlineAdd() {
+  const raw = $('new-item-raw').value.trim();
+  if (!raw) return;
+  await api('/api/item/add', { raw });
+  $('new-item-raw').value = '';
+  toggleInlineAdd(false);
+  toast('Added item');
+  refresh(true);
+}
+
+async function deleteItem(id) {
+  await api('/api/item/delete', { id });
+  selectedIds.delete(id);
+  toast('Deleted item');
+  refresh(true);
+}
 
 function toggleSelect(id, checked) {
   if (checked) selectedIds.add(id); else selectedIds.delete(id);
+  updateSelectionBtn();
+}
+
+function updateSelectionBtn() {
+  const b = $('btn-rebake-sel');
+  b.textContent = `Rebake Selected (${selectedIds.size})`;
+  b.disabled = selectedIds.size === 0;
 }
 
 function selectAllCards() {
@@ -145,19 +289,25 @@ function selectAllCards() {
   const allSelected = items.length > 0 && items.every(i => selectedIds.has(i.id));
   selectedIds.clear();
   if (!allSelected) items.forEach(i => selectedIds.add(i.id));
+  lastPreviewSig = '';
   render(currentState);
 }
 
-async function rerollSelected(reprompt) {
+async function rebakeSelected(reprompt) {
   if (!selectedIds.size) return;
   await api('/api/rebake', { ids: Array.from(selectedIds), reprompt });
+  toast(`Queued ${selectedIds.size} item(s)`);
   selectedIds.clear();
+  lastPreviewSig = '';
   refresh();
 }
 
-async function api(url, body) {
-  const res = await fetch(url, body ? { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) } : {});
-  return res.json();
+function autoSizeAll() {
+  document.querySelectorAll('textarea').forEach(el => {
+    if (el.id === 'items-text' || el.id === 'm-prompt' || el.id === 'import-text') return;
+    el.style.height = 'auto';
+    el.style.height = (el.scrollHeight + 2) + 'px';
+  });
 }
 
 async function loadModels() {
@@ -167,6 +317,7 @@ async function loadModels() {
     const prev = sel.value;
     sel.innerHTML = r.models.map(m => `<option value="${m}">${m}</option>`).join('');
     if (r.models.includes(prev)) sel.value = prev;
+    toast(`Loaded ${r.models.length} model(s)`);
   }
 }
 
@@ -179,6 +330,7 @@ async function saveConfig() {
     sprint_size: Number($('sprint-size').value || 0),
     sprint_rest_sec: Number($('sprint-rest').value || 0),
   });
+  toast('Settings saved');
 }
 
 async function runInit() {
@@ -188,7 +340,53 @@ async function runInit() {
     items_text: $('items-text').value,
     lm_studio_model: $('lms-model').value,
   });
+  toast('Writing prompts...');
   refresh();
+}
+
+async function exportJson() {
+  const items = (currentState?.manifest?.items || []).map(i => ({ id: i.id, raw: i.raw, prompt: i.prompt }));
+  await navigator.clipboard.writeText(JSON.stringify(items, null, 2));
+  toast('Exported JSON to clipboard');
+}
+
+function openImportModal() {
+  $('import-result').textContent = '';
+  $('import-modal').showModal();
+}
+
+async function applyImport() {
+  const txt = $('import-text').value.trim();
+  if (!txt) return;
+  let items = [];
+  if (txt.startsWith('[')) {
+    try { items = JSON.parse(txt); }
+    catch (e) { $('import-result').textContent = 'Invalid JSON: ' + e.message; return; }
+  } else {
+    items = txt.split(/\n\s*\n/).map(s => s.trim()).filter(Boolean).map(p => ({ prompt: p }));
+  }
+  const r = await api('/api/prompts/import', { items });
+  if (r.ok) {
+    $('import-result').textContent = `${r.unchanged} unchanged · ${r.modified} modified · ${r.added} added`;
+    toast(`Imported: ${r.modified} modified, ${r.added} added`);
+    refresh(true);
+  } else {
+    $('import-result').textContent = r.error || 'Import failed';
+  }
+}
+
+async function copyImageById(id) {
+  const it = (currentState?.manifest?.items || []).find(x => x.id === id);
+  if (!it || !it.output_file) return;
+  const file = it.output_file.split(/[\\/]/).pop();
+  try {
+    const res = await fetch(`/output/${file}?v=${it.seed}_${it.status}`);
+    const blob = await res.blob();
+    await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })]);
+    toast('Copied PNG');
+  } catch (e) {
+    toast('Copy failed');
+  }
 }
 
 function openModal(it) {
@@ -196,29 +394,31 @@ function openModal(it) {
   $('m-title').textContent = it.id;
   $('m-seed').textContent = `Seed: ${it.seed} · Status: ${it.status}`;
   $('m-prompt').value = it.prompt || '';
-  $('m-img').src = it.output_file ? `/output/${it.output_file.split(/[\\/]/).pop()}?t=${Date.now()}` : '';
+  $('m-img').src = it.output_file ? `/output/${it.output_file.split(/[\\/]/).pop()}?v=${it.seed}_${it.status}` : '';
   $('modal').showModal();
 }
 
 async function saveModalPrompt() {
   await api('/api/item/update', { id: activeItemId, prompt: $('m-prompt').value });
+  toast('Prompt saved');
   refresh();
 }
 
 async function rebakeModal(reprompt) {
-  await saveModalPrompt();
+  await api('/api/item/update', { id: activeItemId, prompt: $('m-prompt').value });
   await api('/api/rebake', { ids: [activeItemId], reprompt });
   $('modal').close();
+  toast(reprompt ? 'Rewriting + rebaking...' : 'Rebaking...');
   refresh();
 }
 
 function render(s) {
   currentState = s;
   const { config, manifest, status, servers } = s;
-  $('pill-lms').textContent = `LM Studio: ${servers.lms ? 'UP' : 'OFF'}`;
-  $('pill-lms').className = `pill ${servers.lms ? 'up' : ''}`;
-  $('pill-comfy').textContent = `ComfyUI: ${servers.comfy ? 'UP' : 'OFF'}`;
-  $('pill-comfy').className = `pill ${servers.comfy ? 'up' : ''}`;
+  $('pill-lms').className = `pill pill-btn ${servers.lms ? 'up' : ''}`;
+  $('pill-lms').querySelector('span:last-child').textContent = `LMS: ${servers.lms ? 'ON' : 'OFF'}`;
+  $('pill-comfy').className = `pill pill-btn ${servers.comfy ? 'up' : ''}`;
+  $('pill-comfy').querySelector('span:last-child').textContent = `Comfy: ${servers.comfy ? 'ON' : 'OFF'}`;
   $('pill-job').textContent = status.busy
     ? (status.cooldown_remaining > 0 ? `Cooling (${status.cooldown_remaining}s)` : `Running: ${status.task}`)
     : 'Idle';
@@ -241,43 +441,76 @@ function render(s) {
   }
 
   const items = manifest ? (manifest.items || []) : [];
+  const timed = items.filter(i => typeof i.elapsed_sec === 'number' && i.elapsed_sec > 0);
+  const pendingCount = items.filter(i => i.status === 'pending' || i.status === 'baking').length;
+  if (timed.length > 0) {
+    const avg = timed.reduce((a, b) => a + b.elapsed_sec, 0) / timed.length;
+    if (pendingCount > 0) {
+      const etaMin = Math.ceil((pendingCount * (avg + Number(config.cooldown_sec || 0))) / 60);
+      $('pill-eta').textContent = `Avg ${avg.toFixed(0)}s · ETA ~${etaMin}m (${pendingCount} left)`;
+    } else {
+      $('pill-eta').textContent = `Avg ${avg.toFixed(0)}s/img`;
+    }
+  } else {
+    $('pill-eta').textContent = 'ETA: —';
+  }
   $('preview-count').textContent = `(${items.length} items)`;
-  if (document.activeElement.tagName !== 'TEXTAREA') {
-    $('preview-list').innerHTML = items.map(it => `
+  updateSelectionBtn();
+
+  const previewSig = JSON.stringify(items.map(i => [i.id, i.raw, i.prompt, i.status, i.seed, i.output_file]));
+  if (previewSig !== lastPreviewSig && document.activeElement.tagName !== 'TEXTAREA' && document.activeElement.tagName !== 'INPUT') {
+    lastPreviewSig = previewSig;
+    $('preview-list').innerHTML = items.map(it => {
+      const file = it.output_file ? it.output_file.split(/[\\/]/).pop() : null;
+      return `
       <div class="item-row">
-        <div class="item-id"><strong>${it.id}</strong><br/>${it.raw}</div>
-        <textarea rows="2" onchange="api('/api/item/update',{id:'${it.id}',prompt:this.value})">${(it.prompt||'').replace(/</g,'&lt;')}</textarea>
-        <button onclick="api('/api/item/reprompt',{id:'${it.id}'}).then(refresh)">Redo</button>
-      </div>
-    `).join('');
+        <div class="row-check">
+          <input type="checkbox" ${selectedIds.has(it.id) ? 'checked' : ''} onchange="toggleSelect('${it.id}', this.checked)" />
+        </div>
+        <div class="item-thumb" onclick='openModal(${JSON.stringify(it).replace(/'/g,"&#39;")})'>
+          ${file ? `<img src="/output/${file}?v=${it.seed}_${it.status}" loading="lazy" />` : `<span>${it.status}</span>`}
+        </div>
+        <div class="item-id">
+          <strong>${it.id}</strong>
+          <textarea rows="2" style="margin-top:4px;font-size:12px" oninput="this.style.height='auto';this.style.height=(this.scrollHeight+2)+'px'" onchange="api('/api/item/update',{id:'${it.id}',raw:this.value}).then(()=>{toast('Saved');refresh(true);})">${(it.raw||'').replace(/</g,'&lt;')}</textarea>
+        </div>
+        <textarea rows="2" oninput="this.style.height='auto';this.style.height=(this.scrollHeight+2)+'px'" onchange="api('/api/item/update',{id:'${it.id}',prompt:this.value}).then(()=>toast('Saved'))">${(it.prompt||'').replace(/</g,'&lt;')}</textarea>
+        <div class="row-actions">
+          <button onclick="api('/api/item/reprompt',{id:'${it.id}'}).then(()=>{toast('Rewriting...');refresh();})">Rewrite</button>
+          <button onclick="api('/api/rebake',{ids:['${it.id}']}).then(()=>{toast('Rebaking...');refresh();})">Rebake</button>
+          <button onclick="copyImageById('${it.id}')" ${file ? '' : 'disabled'}>Copy PNG</button>
+          <button class="danger" onclick="deleteItem('${it.id}')" title="Delete item">×</button>
+        </div>
+      </div>`;
+    }).join('');
+    autoSizeAll();
   }
 
   $('gallery').innerHTML = items.map(it => {
     const file = it.output_file ? it.output_file.split(/[\\/]/).pop() : null;
     return `
-      <div class="card">
-        <div class="thumb" onclick='openModal(${JSON.stringify(it).replace(/'/g,"&#39;")})'>
+      <div class="card" onclick='openModal(${JSON.stringify(it).replace(/'/g,"&#39;")})'>
+        <div class="thumb">
           ${file ? `<img src="/output/${file}?v=${it.seed}_${it.status}" loading="lazy" />` : `<span>${it.status}</span>`}
         </div>
-        <div class="card-meta">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <label style="display:flex;align-items:center;gap:4px;margin:0;cursor:pointer">
-              <input type="checkbox" style="width:auto" ${selectedIds.has(it.id) ? 'checked' : ''} onchange="toggleSelect('${it.id}', this.checked)" />
-              <span class="badge ${it.status}">${it.status}</span>
-            </label>
-            <button style="padding:3px 8px;font-size:11px" onclick="api('/api/rebake',{ids:['${it.id}']}).then(refresh)">Re-roll</button>
-          </div>
-          <div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${it.raw}</div>
-        </div>
-      </div>
-    `;
+        <div class="card-cap" title="${(it.raw||'').replace(/"/g,'&quot;')}">${it.raw}</div>
+      </div>`;
   }).join('');
 }
 
-async function refresh() {
-  render(await api('/api/state'));
+async function refresh(syncItems) {
+  const s = await api('/api/state');
+  if (syncItems && s.manifest && document.activeElement !== $('items-text')) {
+    $('items-text').value = (s.manifest.items || []).map(i => `- ${i.raw}`).join('\n');
+  }
+  render(s);
 }
 
+document.querySelectorAll('dialog').forEach(d => {
+  d.addEventListener('click', e => { if (e.target === d) d.close(); });
+});
+let resizeTimer = null;
+window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(autoSizeAll, 150); });
 refresh();
 setInterval(refresh, 2500);
 </script>
