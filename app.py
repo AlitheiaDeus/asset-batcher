@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""asset-batcher local web studio server (stdlib only)."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import random
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import batcher
+
+ROOT = Path(__file__).resolve().parent
+CONFIG_PATH = ROOT / "config.json"
+INDEX_PATH = ROOT / "index.html"
+
+STATE_LOCK = threading.Lock()
+JOB_THREAD: threading.Thread | None = None
+STOP_EVENT = threading.Event()
+COMFY_PROC: subprocess.Popen[bytes] | None = None
+
+STATUS: dict[str, Any] = {
+    "busy": False,
+    "task": None,
+    "cooldown_remaining": 0,
+    "logs": [],
+}
+
+
+def append_log(msg: str) -> None:
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    with STATE_LOCK:
+        STATUS["logs"].append(line)
+        if len(STATUS["logs"]) > 200:
+            STATUS["logs"] = STATUS["logs"][-200:]
+    print(line, flush=True)
+
+
+def set_cooldown(sec: int) -> None:
+    with STATE_LOCK:
+        STATUS["cooldown_remaining"] = max(0, int(sec))
+
+
+def is_url_up(url: str, timeout: float = 1.5) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def run_cmd(args: list[str], cwd: Path | None = None, timeout: int = 120) -> str:
+    res = subprocess.run(
+        args,
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    out = (res.stdout or "") + (res.stderr or "")
+    if res.returncode != 0:
+        raise RuntimeError(out.strip() or f"Command failed: {' '.join(args)}")
+    return out.strip()
+
+
+def list_lms_models() -> list[str]:
+    try:
+        out = run_cmd(["lms", "ls", "--json"], timeout=15)
+        data = json.loads(out)
+        models = []
+        for entry in data:
+            key = entry.get("modelKey") or entry.get("path") or entry.get("id")
+            etype = str(entry.get("type", "")).lower()
+            if key and etype != "embedding":
+                models.append(key)
+        return models
+    except Exception:
+        return []
+
+
+def stop_lms() -> None:
+    try:
+        append_log("[lms] Unloading models & stopping server ...")
+        subprocess.run(["lms", "unload", "--all"], capture_output=True, timeout=20)
+        subprocess.run(["lms", "server", "stop"], capture_output=True, timeout=20)
+    except Exception as e:
+        append_log(f"[lms] Stop warning: {e}")
+
+
+def ensure_comfy_stopped() -> None:
+    global COMFY_PROC
+    if COMFY_PROC and COMFY_PROC.poll() is None:
+        append_log("[comfy] Stopping ComfyUI process ...")
+        COMFY_PROC.terminate()
+        try:
+            COMFY_PROC.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            COMFY_PROC.kill()
+        COMFY_PROC = None
+
+
+def start_comfy(cfg: dict[str, Any]) -> None:
+    global COMFY_PROC
+    comfy_url = cfg["comfyui_url"].rstrip("/")
+    if is_url_up(f"{comfy_url}/system_stats"):
+        append_log("[comfy] Already running.")
+        return
+    # Always free VRAM from LM Studio before starting ComfyUI.
+    stop_lms()
+    comfy_dir = Path(cfg.get("comfyui_dir", ""))
+    comfy_py = Path(cfg.get("comfyui_python", "python"))
+    if not comfy_dir.exists():
+        raise RuntimeError(f"ComfyUI directory not found: {comfy_dir}")
+    append_log(f"[comfy] Starting {comfy_py.name} main.py ...")
+    COMFY_PROC = subprocess.Popen(
+        [str(comfy_py), "main.py"],
+        cwd=str(comfy_dir),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    for _ in range(60):
+        if is_url_up(f"{comfy_url}/system_stats", timeout=1.0):
+            append_log("[comfy] Server is UP.")
+            return
+        time.sleep(1.0)
+    raise RuntimeError("Timed out waiting for ComfyUI to come up on :8188.")
+
+
+def start_bg(task_name: str, fn) -> bool:
+    global JOB_THREAD
+    with STATE_LOCK:
+        if STATUS["busy"]:
+            return False
+        STATUS["busy"] = True
+        STATUS["task"] = task_name
+        STATUS["cooldown_remaining"] = 0
+        STOP_EVENT.clear()
+
+    def wrapper() -> None:
+        try:
+            fn()
+        except Exception as e:
+            append_log(f"[error] {task_name}: {e}")
+        finally:
+            with STATE_LOCK:
+                STATUS["busy"] = False
+                STATUS["task"] = None
+                STATUS["cooldown_remaining"] = 0
+
+    JOB_THREAD = threading.Thread(target=wrapper, daemon=True)
+    JOB_THREAD.start()
+    return True
+
+
+def load_cfg() -> dict[str, Any]:
+    return batcher.load_json(CONFIG_PATH)
+
+
+def load_manifest(cfg: dict[str, Any]) -> dict[str, Any] | None:
+    p = ROOT / cfg["manifest_file"]
+    if p.exists():
+        return batcher.load_json(p)
+    return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:  # quiet access logs
+        return
+
+    def send_json(self, data: Any, status: int = 200) -> None:
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def read_body_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        return json.loads(self.rfile.read(length).decode("utf-8"))
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/":
+            raw = INDEX_PATH.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
+        if path == "/api/state":
+            cfg = load_cfg()
+            manifest = load_manifest(cfg)
+            comfy_url = cfg["comfyui_url"].rstrip("/")
+            with STATE_LOCK:
+                st = {
+                    "busy": STATUS["busy"],
+                    "task": STATUS["task"],
+                    "cooldown_remaining": STATUS["cooldown_remaining"],
+                    "logs": list(STATUS["logs"][-40:]),
+                }
+            self.send_json(
+                {
+                    "config": cfg,
+                    "manifest": manifest,
+                    "status": st,
+                    "servers": {
+                        "lms": is_url_up("http://localhost:1234/v1/models", timeout=0.6),
+                        "comfy": is_url_up(f"{comfy_url}/system_stats", timeout=0.6),
+                    },
+                }
+            )
+            return
+
+        if path.startswith("/output/"):
+            rel = urllib.parse.unquote(path[len("/output/") :])
+            target = (ROOT / "output" / Path(rel).name).resolve()
+            out_dir = (ROOT / "output").resolve()
+            if not str(target).startswith(str(out_dir)) or not target.is_file():
+                self.send_error(404)
+                return
+            mime, _ = mimetypes.guess_type(str(target))
+            raw = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", mime or "image/png")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
+        self.send_error(404)
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        body = self.read_body_json()
+        cfg = load_cfg()
+
+        if path == "/api/config":
+            for k in (
+                "lm_studio_model",
+                "width",
+                "height",
+                "pass1_thinking",
+                "pass2_thinking",
+                "pass1_max_tokens",
+                "pass2_max_tokens",
+                "cooldown_sec",
+                "sprint_size",
+                "sprint_rest_sec",
+                "temperature",
+            ):
+                if k in body:
+                    cfg[k] = body[k]
+            batcher.save_json(CONFIG_PATH, cfg)
+            self.send_json({"ok": True, "config": cfg})
+            return
+
+        if path == "/api/lms/start":
+            def job() -> None:
+                append_log("[lms] Starting server ...")
+                run_cmd(["lms", "server", "start"], timeout=45)
+                models = list_lms_models()
+                append_log(f"[lms] Server UP. Found {len(models)} LLM(s).")
+            started = start_bg("lms-start", job)
+            self.send_json({"ok": started, "models": list_lms_models() if is_url_up("http://localhost:1234/v1/models") else []})
+            return
+
+        if path == "/api/lms/models":
+            self.send_json({"ok": True, "models": list_lms_models()})
+            return
+
+        if path == "/api/lms/stop":
+            stop_lms()
+            self.send_json({"ok": True})
+            return
+
+        if path == "/api/comfy/start":
+            started = start_bg("comfy-start", lambda: start_comfy(load_cfg()))
+            self.send_json({"ok": started})
+            return
+
+        if path == "/api/comfy/stop":
+            ensure_comfy_stopped()
+            self.send_json({"ok": True})
+            return
+
+        if path == "/api/init":
+            style_hint = str(body.get("style_hint", "")).strip()
+            raw_text = str(body.get("items_text", "")).strip()
+            raw_items = [ln.lstrip("-*• ").strip() for ln in raw_text.splitlines() if ln.strip()]
+            if not style_hint or not raw_items:
+                self.send_json({"ok": False, "error": "Style vibe and at least one item are required."}, 400)
+                return
+            for k in ("lm_studio_model", "width", "height", "pass1_thinking", "pass2_thinking"):
+                if k in body:
+                    cfg[k] = body[k]
+            batcher.save_json(CONFIG_PATH, cfg)
+
+            def job() -> None:
+                if not is_url_up("http://localhost:1234/v1/models"):
+                    append_log("[lms] Starting LM Studio server ...")
+                    run_cmd(["lms", "server", "start"], timeout=45)
+                model = cfg.get("lm_studio_model")
+                if model:
+                    append_log(f"[lms] Loading {model} ...")
+                    run_cmd(["lms", "load", model, "--yes"], timeout=120)
+                batcher.run_init(cfg, style_hint, raw_items, progress_cb=append_log, stop_event=STOP_EVENT)
+
+            started = start_bg("init", job)
+            self.send_json({"ok": started})
+            return
+
+        if path == "/api/item/update":
+            manifest = load_manifest(cfg)
+            if not manifest:
+                self.send_json({"ok": False, "error": "No manifest.json"}, 404)
+                return
+            if "style_guide" in body:
+                manifest["style_guide"] = str(body["style_guide"])
+            item_id = body.get("id")
+            if item_id:
+                for it in manifest["items"]:
+                    if it["id"] == item_id:
+                        if "prompt" in body:
+                            it["prompt"] = str(body["prompt"])
+                        break
+            batcher.save_json(ROOT / cfg["manifest_file"], manifest)
+            self.send_json({"ok": True})
+            return
+
+        if path == "/api/item/reprompt":
+            item_id = body.get("id")
+            manifest = load_manifest(cfg)
+            if not manifest or not item_id:
+                self.send_json({"ok": False, "error": "Missing manifest or item id"}, 400)
+                return
+
+            def job() -> None:
+                m = load_manifest(cfg)
+                for it in m["items"]:
+                    if it["id"] == item_id:
+                        append_log(f"[reprompt] Rewriting {item_id} (thinking={'ON' if cfg.get('pass2_thinking') else 'OFF'}) ...")
+                        it["prompt"] = batcher.expand_item_prompt(cfg, m["style_guide"], it["raw"])
+                        it["status"] = "pending"
+                        batcher.save_json(ROOT / cfg["manifest_file"], m)
+                        append_log(f"[reprompt] Updated {item_id}.")
+                        return
+
+            started = start_bg("reprompt", job)
+            self.send_json({"ok": started})
+            return
+
+        if path == "/api/bake":
+            only_ids = set(body["ids"]) if body.get("ids") else None
+
+            def job() -> None:
+                start_comfy(load_cfg())
+                batcher.run_bake(
+                    load_cfg(),
+                    only_ids=only_ids,
+                    progress_cb=append_log,
+                    stop_event=STOP_EVENT,
+                    cooldown_cb=set_cooldown,
+                )
+
+            started = start_bg("bake", job)
+            self.send_json({"ok": started})
+            return
+
+        if path == "/api/rebake":
+            ids = body.get("ids") or []
+            reprompt = bool(body.get("reprompt", False))
+            if not ids:
+                self.send_json({"ok": False, "error": "No item ids provided."}, 400)
+                return
+
+            def job() -> None:
+                m = load_manifest(cfg)
+                if not m:
+                    raise RuntimeError("No manifest.json")
+                target_set = set()
+                for q in ids:
+                    for it in m["items"]:
+                        if it["id"] == q or it["id"].startswith(q):
+                            it["seed"] = random.randint(1, 2**31 - 1)
+                            it["status"] = "pending"
+                            it["error"] = None
+                            if reprompt:
+                                append_log(f"[rebake] Rewriting prompt for {it['id']} ...")
+                                it["prompt"] = batcher.expand_item_prompt(cfg, m["style_guide"], it["raw"])
+                            target_set.add(it["id"])
+                batcher.save_json(ROOT / cfg["manifest_file"], m)
+                if target_set:
+                    start_comfy(load_cfg())
+                    batcher.run_bake(
+                        load_cfg(),
+                        only_ids=target_set,
+                        progress_cb=append_log,
+                        stop_event=STOP_EVENT,
+                        cooldown_cb=set_cooldown,
+                    )
+
+            started = start_bg("rebake", job)
+            self.send_json({"ok": started})
+            return
+
+        if path == "/api/stop":
+            STOP_EVENT.set()
+            append_log("[stop] Stop requested — finishing current item then pausing.")
+            self.send_json({"ok": True})
+            return
+
+        self.send_error(404)
+
+
+def main() -> None:
+    os.chdir(ROOT)
+    port = 7860
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"asset-batcher studio running at http://127.0.0.1:{port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        ensure_comfy_stopped()
+
+
+if __name__ == "__main__":
+    main()

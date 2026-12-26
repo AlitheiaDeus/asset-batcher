@@ -1,0 +1,17 @@
+# Secrets & local environment
+.env
+.env.local
+*.local
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Common caches & virtual environments
+__pycache__/
+*.pyc
+.venv/
+venv/
+node_modules/
+.agents/manifest*.md

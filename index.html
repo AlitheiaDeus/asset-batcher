@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>asset-batcher studio</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36;
+    --text: #e6e9ef; --muted: #8b93a7; --accent: #7aa2f7;
+    --ok: #73daca; --warn: #e0af68; --err: #f7768e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 10; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: .3px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.up { color: var(--ok); border-color: rgba(115,218,202,.4); }
+  main { max-width: 1280px; margin: 0 auto; padding: 20px; display: grid; gap: 18px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  h2 { margin: 0 0 12px; font-size: 15px; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  input, select, textarea { width: 100%; background: #0c0e12; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 13px; }
+  textarea { resize: vertical; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 10px 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  button { background: #232938; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 13px; font-size: 13px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #0c0e12; border-color: var(--accent); font-weight: 600; }
+  button.danger { border-color: rgba(247,118,142,.5); color: var(--err); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .item-row { display: grid; grid-template-columns: 160px 1fr auto; gap: 10px; align-items: start; padding: 10px 0; border-top: 1px solid var(--line); }
+  .item-id { font-size: 12px; color: var(--muted); word-break: break-word; }
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+  .card { background: #0c0e12; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+  .thumb { aspect-ratio: 3 / 4; background: #14171f; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; cursor: pointer; overflow: hidden; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .card-meta { padding: 8px; display: grid; gap: 6px; }
+  .badge { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .badge.done { color: var(--ok); } .badge.baking { color: var(--warn); } .badge.error { color: var(--err); } .badge.pending { color: var(--muted); }
+  pre.logs { margin: 0; background: #0c0e12; border: 1px solid var(--line); border-radius: 6px; padding: 10px; font-size: 12px; max-height: 180px; overflow: auto; color: #b8c0d4; white-space: pre-wrap; }
+  dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; max-width: 720px; width: 92vw; padding: 16px; }
+  dialog::backdrop { background: rgba(0,0,0,.72); }
+  .modal-grid { display: grid; grid-template-columns: 240px 1fr; gap: 14px; }
+  .modal-grid img { width: 100%; border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>asset-batcher studio</h1>
+  <div class="pills">
+    <span id="pill-lms" class="pill">LM Studio: OFF</span>
+    <span id="pill-comfy" class="pill">ComfyUI: OFF</span>
+    <span id="pill-job" class="pill">Idle</span>
+    <button onclick="api('/api/lms/start',{}).then(refresh)">Start LMS</button>
+    <button onclick="api('/api/lms/stop',{}).then(refresh)">Kill LMS</button>
+    <button onclick="api('/api/comfy/start',{}).then(refresh)">Start Comfy</button>
+    <button onclick="api('/api/comfy/stop',{}).then(refresh)">Stop Comfy</button>
+  </div>
+</header>
+
+<main>
+  <section>
+    <h2>1. Setup &amp; Prompt Passes</h2>
+    <label>Base Style Vibe</label>
+    <input id="style-hint" placeholder="stylized digital art cel-shaded pastel 3:4 borderless" />
+    <label style="margin-top:10px">Items (one per line)</label>
+    <textarea id="items-text" rows="5" placeholder="- a man on a scooter with action lines&#10;- frog in a well, with a hat, a business frog"></textarea>
+    <div class="grid-4">
+      <div><label>LM Studio Model</label><select id="lms-model"><option value="sharp-spark-x2.5-4b">sharp-spark-x2.5-4b</option></select></div>
+      <div><label>Resolution (3:4)</label>
+        <select id="resolution">
+          <option value="512x680">512×680 (fastest)</option>
+          <option value="576x768" selected>576×768 (cool default)</option>
+          <option value="768x1024">768×1024 (sharp)</option>
+        </select>
+      </div>
+      <div><label>Cooldown / img (sec)</label><input id="cooldown" type="number" min="0" value="5" /></div>
+      <div><label>Sprint size / rest (sec)</label><div style="display:flex;gap:6px"><input id="sprint-size" type="number" min="0" value="10" /><input id="sprint-rest" type="number" min="0" value="30" /></div></div>
+    </div>
+    <div class="row">
+      <button onclick="saveConfig()">Save Settings</button>
+      <button onclick="loadModels()">Refresh LMS Models</button>
+      <button class="primary" id="btn-init" onclick="runInit()">Run Prompt Passes (P1 Think ON → P2 Think OFF)</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Prompt Preview <span id="preview-count" style="color:var(--muted);font-weight:400"></span></h2>
+    <label>Frozen Style Guide (editable)</label>
+    <textarea id="style-guide" rows="3" onchange="api('/api/item/update',{style_guide:this.value})"></textarea>
+    <div id="preview-list"></div>
+    <div class="row">
+      <button class="primary" id="btn-bake" onclick="api('/api/bake',{}).then(refresh)">Generate Pending (kills LMS first)</button>
+      <button class="danger" onclick="api('/api/stop',{}).then(refresh)">Stop After Current</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>3. Thumbnail Gallery</h2>
+    <div id="gallery" class="gallery"></div>
+  </section>
+
+  <section>
+    <h2>Live Log</h2>
+    <pre id="logs" class="logs"></pre>
+  </section>
+</main>
+
+<dialog id="modal">
+  <div class="modal-grid">
+    <div><img id="m-img" src="" alt="" /></div>
+    <div style="display:grid;gap:8px;align-content:start">
+      <strong id="m-title"></strong>
+      <span id="m-seed" style="font-size:12px;color:var(--muted)"></span>
+      <textarea id="m-prompt" rows="6"></textarea>
+      <div class="row">
+        <button onclick="saveModalPrompt()">Save Prompt</button>
+        <button class="primary" onclick="rebakeModal(false)">Re-roll Seed</button>
+        <button onclick="rebakeModal(true)">Rewrite + Re-roll</button>
+        <button onclick="modal.close()">Close</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+let currentState = null, activeItemId = null, hydrated = false;
+
+async function api(url, body) {
+  const res = await fetch(url, body ? { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) } : {});
+  return res.json();
+}
+
+async function loadModels() {
+  const r = await api('/api/lms/models', {});
+  if (r.models && r.models.length) {
+    const sel = $('lms-model');
+    const prev = sel.value;
+    sel.innerHTML = r.models.map(m => `<option value="${m}">${m}</option>`).join('');
+    if (r.models.includes(prev)) sel.value = prev;
+  }
+}
+
+async function saveConfig() {
+  const [w, h] = $('resolution').value.split('x').map(Number);
+  await api('/api/config', {
+    lm_studio_model: $('lms-model').value,
+    width: w, height: h,
+    cooldown_sec: Number($('cooldown').value || 0),
+    sprint_size: Number($('sprint-size').value || 0),
+    sprint_rest_sec: Number($('sprint-rest').value || 0),
+  });
+}
+
+async function runInit() {
+  await saveConfig();
+  await api('/api/init', {
+    style_hint: $('style-hint').value,
+    items_text: $('items-text').value,
+    lm_studio_model: $('lms-model').value,
+  });
+  refresh();
+}
+
+function openModal(it) {
+  activeItemId = it.id;
+  $('m-title').textContent = it.id;
+  $('m-seed').textContent = `Seed: ${it.seed} · Status: ${it.status}`;
+  $('m-prompt').value = it.prompt || '';
+  $('m-img').src = it.output_file ? `/output/${it.output_file.split(/[\\/]/).pop()}?t=${Date.now()}` : '';
+  $('modal').showModal();
+}
+
+async function saveModalPrompt() {
+  await api('/api/item/update', { id: activeItemId, prompt: $('m-prompt').value });
+  refresh();
+}
+
+async function rebakeModal(reprompt) {
+  await saveModalPrompt();
+  await api('/api/rebake', { ids: [activeItemId], reprompt });
+  $('modal').close();
+  refresh();
+}
+
+function render(s) {
+  currentState = s;
+  const { config, manifest, status, servers } = s;
+  $('pill-lms').textContent = `LM Studio: ${servers.lms ? 'UP' : 'OFF'}`;
+  $('pill-lms').className = `pill ${servers.lms ? 'up' : ''}`;
+  $('pill-comfy').textContent = `ComfyUI: ${servers.comfy ? 'UP' : 'OFF'}`;
+  $('pill-comfy').className = `pill ${servers.comfy ? 'up' : ''}`;
+  $('pill-job').textContent = status.busy
+    ? (status.cooldown_remaining > 0 ? `Cooling (${status.cooldown_remaining}s)` : `Running: ${status.task}`)
+    : 'Idle';
+  $('btn-init').disabled = status.busy;
+  $('btn-bake').disabled = status.busy;
+  $('logs').textContent = (status.logs || []).join('\n');
+
+  if (!hydrated && config) {
+    hydrated = true;
+    $('lms-model').innerHTML = `<option value="${config.lm_studio_model}">${config.lm_studio_model}</option>`;
+    $('resolution').value = `${config.width}x${config.height}`;
+    $('cooldown').value = config.cooldown_sec ?? 5;
+    $('sprint-size').value = config.sprint_size ?? 10;
+    $('sprint-rest').value = config.sprint_rest_sec ?? 30;
+    if (manifest) {
+      $('style-hint').value = manifest.style_hint || '';
+      $('items-text').value = (manifest.items || []).map(i => `- ${i.raw}`).join('\n');
+      $('style-guide').value = manifest.style_guide || '';
+    }
+  }
+
+  const items = manifest ? (manifest.items || []) : [];
+  $('preview-count').textContent = `(${items.length} items)`;
+  if (document.activeElement.tagName !== 'TEXTAREA') {
+    $('preview-list').innerHTML = items.map(it => `
+      <div class="item-row">
+        <div class="item-id"><strong>${it.id}</strong><br/>${it.raw}</div>
+        <textarea rows="2" onchange="api('/api/item/update',{id:'${it.id}',prompt:this.value})">${(it.prompt||'').replace(/</g,'&lt;')}</textarea>
+        <button onclick="api('/api/item/reprompt',{id:'${it.id}'}).then(refresh)">Redo</button>
+      </div>
+    `).join('');
+  }
+
+  $('gallery').innerHTML = items.map(it => {
+    const file = it.output_file ? it.output_file.split(/[\\/]/).pop() : null;
+    return `
+      <div class="card">
+        <div class="thumb" onclick='openModal(${JSON.stringify(it).replace(/'/g,"&#39;")})'>
+          ${file ? `<img src="/output/${file}?v=${it.seed}" loading="lazy" />` : `<span>${it.status}</span>`}
+        </div>
+        <div class="card-meta">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span class="badge ${it.status}">${it.status}</span>
+            <button style="padding:3px 8px;font-size:11px" onclick="api('/api/rebake',{ids:['${it.id}']}).then(refresh)">Re-roll</button>
+          </div>
+          <div style="font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${it.raw}</div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function refresh() {
+  render(await api('/api/state'));
+}
+
+refresh();
+setInterval(refresh, 2500);
+</script>
+</body>
+</html>
