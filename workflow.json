@@ -74,10 +74,9 @@
   },
   "9": {
     "inputs": {
-      "filename_prefix": "{{PREFIX}}",
       "images": ["8", 0]
     },
-    "class_type": "SaveImage",
-    "_meta": { "title": "Save Image" }
+    "class_type": "PreviewImage",
+    "_meta": { "title": "Preview Image (Temp)" }
   }
 }

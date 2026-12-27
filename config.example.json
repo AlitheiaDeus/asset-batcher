@@ -5,6 +5,8 @@
   "comfyui_dir": "C:\\path\\to\\ComfyUI",
   "comfyui_python": "C:\\path\\to\\conda\\envs\\comfy\\python.exe",
   "workflow_file": "workflow_moss.json",
+  "workflow_ref_file": "",
+  "refs_dir": "refs",
   "items_file": "items.txt",
   "manifest_file": "manifest.json",
   "output_dir": "output",

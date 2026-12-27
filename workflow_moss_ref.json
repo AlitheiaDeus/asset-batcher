@@ -1,0 +1,92 @@
+{
+  "1": {
+    "inputs": {
+      "unet_name": "snofsMossV1_1a_SFT_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": { "title": "Load Diffusion Model" }
+  },
+  "2": {
+    "inputs": {
+      "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
+      "type": "moss_image",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": { "title": "Load CLIP" }
+  },
+  "3": {
+    "inputs": {
+      "vae_name": "flux2-vae.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": { "title": "Load VAE" }
+  },
+  "10": {
+    "inputs": {
+      "image": "{{REF_IMAGE}}"
+    },
+    "class_type": "LoadImage",
+    "_meta": { "title": "Load Reference Image" }
+  },
+  "4": {
+    "inputs": {
+      "clip": ["2", 0],
+      "prompt": "{{PROMPT}}",
+      "edit_format": "ai-toolkit",
+      "image_strength": 1.0,
+      "images.image_0": ["10", 0]
+    },
+    "class_type": "TextEncodeMOSSImageEdit",
+    "_meta": { "title": "Text Encode MOSS-Image Edit (Positive)" }
+  },
+  "5": {
+    "inputs": {
+      "text": "",
+      "clip": ["2", 0]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": { "title": "CLIP Text Encode (Negative)" }
+  },
+  "6": {
+    "inputs": {
+      "width": 576,
+      "height": 768,
+      "batch_size": 1
+    },
+    "class_type": "EmptySD3LatentImage",
+    "_meta": { "title": "Empty Latent Image" }
+  },
+  "7": {
+    "inputs": {
+      "seed": 42,
+      "steps": 25,
+      "cfg": 2.5,
+      "sampler_name": "er_sde",
+      "scheduler": "simple",
+      "denoise": 1.0,
+      "model": ["1", 0],
+      "positive": ["4", 0],
+      "negative": ["5", 0],
+      "latent_image": ["6", 0]
+    },
+    "class_type": "KSampler",
+    "_meta": { "title": "KSampler" }
+  },
+  "8": {
+    "inputs": {
+      "samples": ["7", 0],
+      "vae": ["3", 0]
+    },
+    "class_type": "VAEDecode",
+    "_meta": { "title": "VAE Decode" }
+  },
+  "9": {
+    "inputs": {
+      "images": ["8", 0]
+    },
+    "class_type": "PreviewImage",
+    "_meta": { "title": "Preview Image (Temp)" }
+  }
+}

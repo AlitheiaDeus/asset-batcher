@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import mimetypes
 import os
 import random
 import re
@@ -14,6 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -49,6 +52,52 @@ def http_download(url: str, dest: Path, timeout: int = 120) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     with urllib.request.urlopen(url, timeout=timeout) as resp:
         dest.write_bytes(resp.read())
+
+
+def workflow_has_placeholder(workflow_template: dict[str, Any], placeholder: str) -> bool:
+    for node in workflow_template.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs", {})
+        if not isinstance(inputs, dict):
+            continue
+        for v in inputs.values():
+            if isinstance(v, str) and placeholder in v:
+                return True
+    return False
+
+
+def comfy_upload_image(base_url: str, image_path: Path, timeout: int = 60) -> str:
+    """Upload a local image to ComfyUI via HTTP POST /upload/image (stdlib multipart)."""
+    boundary = f"----assetbatcher{uuid.uuid4().hex}"
+    filename = image_path.name
+    mime, _ = mimetypes.guess_type(filename)
+    content_type = mime or "application/octet-stream"
+    file_bytes = image_path.read_bytes()
+
+    parts = [
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="overwrite"\r\n\r\n'
+        f"true\r\n".encode("utf-8"),
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="image"; filename="{filename}"\r\n'
+        f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"),
+        file_bytes,
+        f"\r\n--{boundary}--\r\n".encode("utf-8"),
+    ]
+    body = b"".join(parts)
+    url = f"{base_url.rstrip('/')}/upload/image"
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+    name = res.get("name") or filename
+    subfolder = str(res.get("subfolder") or "").strip("/\\")
+    return f"{subfolder}/{name}" if subfolder else name
 
 
 def parse_items_file(path: str | Path) -> tuple[str, list[str]]:
@@ -125,16 +174,135 @@ def llm_chat(
     return content
 
 
-def generate_style_guide(cfg: dict[str, Any], style_hint: str) -> str:
+def describe_ref_image(
+    cfg: dict[str, Any],
+    image_path: Path,
+    ref_mode: str = "Character",
+    model_override: str | None = None,
+    user_hint: str = "",
+) -> str:
+    """Use an LM Studio vision model (native /api/v1/chat, reasoning off) to caption a reference image."""
+    url = cfg["lm_studio_url"]
+    if "/api/v1/chat" not in url:
+        # Derive native LM Studio endpoint from base URL if configured with /v1/chat/completions
+        parsed = urllib.parse.urlparse(url)
+        url = f"{parsed.scheme}://{parsed.netloc}/api/v1/chat"
+
+    prompts = {
+        "Character": (
+            "Describe only the person's physical appearance, hair, glasses/accessories, and outfit "
+            "in one concise paragraph for an image generator prompt. Do not describe the background. No preamble."
+        ),
+        "Style": (
+            "Describe only the art style, medium, brushwork/linework, texture, color palette, and lighting "
+            "in one concise paragraph for an image generator prompt. Do not describe the specific subject or scene. No preamble."
+        ),
+        "Character & Style": (
+            "Describe both the person's physical appearance/hair/accessories/outfit and the art style/medium/palette/lighting "
+            "in one concise paragraph for an image generator prompt. No preamble."
+        ),
+    }
+    mode = ref_mode if ref_mode in prompts else "Character"
+    prompt_text = prompts[mode]
+    hint = (user_hint or "").strip()
+    if hint:
+        prompt_text = (
+            f"The user gave this specific focus instruction: \"{hint}\"\n"
+            f"Follow it strictly and describe ONLY the requested aspects visible in the image "
+            f"(omit anything they excluded or didn't ask for, such as background or outfit if not requested). "
+            f"Write one concise paragraph for an image generator prompt. No preamble."
+        )
+    mime, _ = mimetypes.guess_type(str(image_path))
+    b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    payload = {
+        "model": model_override or cfg.get("vision_model") or cfg.get("lm_studio_model", "local-model"),
+        "reasoning": "off",
+        "temperature": 0.2,
+        "max_output_tokens": 250,
+        "input": [
+            {"type": "text", "content": prompt_text},
+            {"type": "image", "data_url": f"data:{mime or 'image/png'};base64,{b64}"},
+        ],
+    }
+    try:
+        res = http_json(url, payload=payload, timeout=cfg.get("timeout_sec", 300))
+    except urllib.error.URLError as e:
+        raise RuntimeError(
+            f"Could not reach LM Studio at {url}.\n"
+            f"Start LM Studio Local Server first.\nDetails: {e}"
+        ) from e
+
+    chunks = [
+        item.get("content", "")
+        for item in res.get("output", [])
+        if item.get("type") == "message"
+    ]
+    content = "".join(chunks).strip()
+    content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+    return content
+
+
+def _ref_guidance(stage: str, has_ref: bool, ref_mode: str, ref_note: str) -> str:
+    note = (ref_note or "").strip()
+    if not has_ref and not note:
+        return ""
+    mode = ref_mode if ref_mode in ("Character", "Style", "Character & Style") else "Character"
+    if stage == "p1":
+        rules = {
+            "Character": (
+                "A character reference image (not visible to you) supplies the subject's face and identity during rendering. "
+                "Define only the visual rendering style, palette, lighting, and framing—do not prescribe facial features, hair, or body traits."
+            ),
+            "Style": (
+                "A style reference image (not visible to you) supplies the medium, brushwork, texture, and palette during rendering. "
+                "Defer those visual traits to the reference image instead of inventing conflicting linework, mediums, or palettes; "
+                "keep the guide focused on full-bleed framing, lighting coherence, and clean composition."
+            ),
+            "Character & Style": (
+                "A reference image (not visible to you) supplies both the character's identity and the visual rendering style during rendering. "
+                "Do not prescribe facial features or conflicting rendering rules; focus on full-bleed framing, atmosphere, and composition consistency."
+            ),
+        }
+    else:
+        rules = {
+            "Character": (
+                "A character reference image (not visible to you) supplies the subject's face and identity during rendering. "
+                "Describe the pose, action, expression, outfit, lighting, camera framing, and concrete background—do not invent or describe "
+                "facial features, hair color, or eye color unless the asset idea explicitly asks to change them."
+            ),
+            "Style": (
+                "A style reference image (not visible to you) supplies the medium, brushwork, texture, and palette during rendering. "
+                "Focus vividly on the subject, clothing/props, pose, action, mood, and setting—do not contradict the reference's style."
+            ),
+            "Character & Style": (
+                "A reference image (not visible to you) supplies both the character's identity and the visual style during rendering. "
+                "Focus on the pose, action, expression, outfit changes, lighting, and background—do not invent facial features or override the visual style."
+            ),
+        }
+    block = f"\n\nReference mode ({mode}): {rules[mode]}"
+    if note:
+        block += (
+            f"\nReference note (describes the reference image itself, NOT the target scene's camera framing or composition): {note}"
+        )
+    return block
+
+
+def generate_style_guide(
+    cfg: dict[str, Any],
+    style_hint: str,
+    ref_note: str = "",
+    ref_mode: str = "Character",
+    has_ref: bool = False,
+) -> str:
     system = (
-        "You are an art director locking in a strict, reusable visual style guide for a batch of unrelated images. "
-        "Output ONLY a concise, concrete style guide paragraph (5-7 sentences, no markdown headers, no bullet lists). "
-        "Lock down: medium/rendering style, color palette, linework, shading/lighting, full-bleed background framing "
-        "(avoid empty voids or excessive blank negative space), and what to strictly avoid "
-        "(no borders, no text, no watermarks, no realistic photos). "
-        "Do NOT mention specific characters or objects."
+        "You are an art director writing a reusable visual style guide for a batch of images. "
+        "Output ONLY one concise, concrete paragraph (4-6 sentences, no markdown headers, no bullet lists, no meta-commentary). "
+        "Cover: medium/rendering approach, color palette, linework/texture, lighting, full-bleed framing "
+        "(no empty voids or borders), and avoid text or watermarks. "
+        "Write only positive aesthetic direction for the whole pack."
+        + _ref_guidance("p1", has_ref, ref_mode, ref_note)
     )
-    user = f"Human style vibe: {style_hint}\n\nWrite the frozen style guide."
+    user = f"Style vibe: {style_hint}\n\nWrite the style guide."
     return llm_chat(
         cfg,
         system,
@@ -144,14 +312,22 @@ def generate_style_guide(cfg: dict[str, Any], style_hint: str) -> str:
     )
 
 
-def expand_item_prompt(cfg: dict[str, Any], style_guide: str, item_text: str) -> str:
+def expand_item_prompt(
+    cfg: dict[str, Any],
+    style_guide: str,
+    item_text: str,
+    ref_note: str = "",
+    ref_mode: str = "Character",
+    has_ref: bool = False,
+) -> str:
     system = (
         "You are a prompt writer for a local image generation model. "
-        "You MUST strictly follow this frozen visual style guide so every asset belongs to the same pack:\n\n"
+        "Follow this pack's style guide:\n\n"
         f"{style_guide}\n\n"
-        "Convert the user's short idea into ONE vivid, natural-language image prompt (2-4 sentences). "
-        "Include the subject, exact clothing/props, pose/action, expression/mood, and a concrete illustrated background. "
+        "Turn the user's short idea into ONE vivid, natural-language image prompt (2-4 sentences). "
+        "Include the subject, clothing/props, pose/action, expression/mood, lighting, and a concrete background. "
         "Output ONLY the prompt text—no quotes, no preamble, no explanations."
+        + _ref_guidance("p2", has_ref, ref_mode, ref_note)
     )
     user = f"Asset idea: {item_text}"
     return llm_chat(
@@ -172,8 +348,22 @@ def run_init(
 ) -> dict[str, Any]:
     log = progress_cb or print
     manifest_path = Path(cfg["manifest_file"])
+    existing_ref_image = None
+    existing_ref_note = ""
+    existing_ref_mode = "Character"
+    if manifest_path.exists():
+        try:
+            prev = load_json(manifest_path)
+            existing_ref_image = prev.get("ref_image")
+            existing_ref_note = str(prev.get("ref_note") or "")
+            existing_ref_mode = str(prev.get("ref_mode") or "Character")
+        except Exception:
+            pass
+    has_ref = bool(existing_ref_image)
     log(f"[init] Pass 1 (thinking={'ON' if cfg.get('pass1_thinking', True) else 'OFF'}): locking style guide from: {style_hint!r}")
-    style_guide = generate_style_guide(cfg, style_hint)
+    style_guide = generate_style_guide(
+        cfg, style_hint, ref_note=existing_ref_note, ref_mode=existing_ref_mode, has_ref=has_ref
+    )
     log(f"\n--- FROZEN STYLE GUIDE ---\n{style_guide}\n--------------------------\n")
 
     items = []
@@ -183,7 +373,9 @@ def run_init(
             break
         item_id = f"{idx:03d}_{slugify(raw)}"
         log(f"[init] Pass 2 ({idx}/{len(raw_items)}): expanding {raw!r} ...")
-        prompt = expand_item_prompt(cfg, style_guide, raw)
+        prompt = expand_item_prompt(
+            cfg, style_guide, raw, ref_note=existing_ref_note, ref_mode=existing_ref_mode, has_ref=has_ref
+        )
         items.append(
             {
                 "id": item_id,
@@ -199,6 +391,9 @@ def run_init(
     manifest = {
         "style_hint": style_hint,
         "style_guide": style_guide,
+        "ref_image": existing_ref_image,
+        "ref_note": existing_ref_note,
+        "ref_mode": existing_ref_mode,
         "width": int(cfg.get("width", 576)),
         "height": int(cfg.get("height", 768)),
         "items": items,
@@ -224,6 +419,8 @@ def inject_workflow(
     width: int,
     height: int,
     filename_prefix: str,
+    comfy_ref_name: str | None = None,
+    ref_mode: str = "Character",
 ) -> dict[str, Any]:
     """Patch a ComfyUI API-format workflow JSON in a copy."""
     wf = json.loads(json.dumps(workflow))
@@ -240,8 +437,17 @@ def inject_workflow(
                 if "{{PROMPT}}" in v:
                     inputs[k] = v.replace("{{PROMPT}}", prompt_text)
                     positive_patched = True
-                if "{{PREFIX}}" in v:
-                    inputs[k] = v.replace("{{PREFIX}}", filename_prefix)
+                if "{{PREFIX}}" in inputs[k]:
+                    inputs[k] = inputs[k].replace("{{PREFIX}}", filename_prefix)
+                if "{{REF_MODE}}" in inputs[k]:
+                    inputs[k] = inputs[k].replace("{{REF_MODE}}", ref_mode or "Character")
+                if "{{REF_IMAGE}}" in inputs[k]:
+                    if not comfy_ref_name:
+                        raise RuntimeError(
+                            "Active workflow requires '{{REF_IMAGE}}', but no global reference image is uploaded. "
+                            "Upload a reference image in Studio or switch to a non-ref workflow."
+                        )
+                    inputs[k] = inputs[k].replace("{{REF_IMAGE}}", comfy_ref_name)
 
     for node in wf.values():
         if not isinstance(node, dict):
@@ -285,6 +491,8 @@ def comfy_run_one(
     item: dict[str, Any],
     width: int,
     height: int,
+    comfy_ref_name: str | None = None,
+    ref_mode: str = "Character",
 ) -> Path:
     base_url = cfg["comfyui_url"].rstrip("/")
     wf = inject_workflow(
@@ -294,6 +502,8 @@ def comfy_run_one(
         width=width,
         height=height,
         filename_prefix=f"asset_batcher/{item['id']}",
+        comfy_ref_name=comfy_ref_name,
+        ref_mode=ref_mode,
     )
     queued = http_json(f"{base_url}/prompt", payload={"prompt": wf}, timeout=60)
     prompt_id = queued.get("prompt_id")
@@ -356,7 +566,22 @@ def run_bake(
         )
 
     manifest = load_json(manifest_path)
+    ref_image = manifest.get("ref_image")
+    wf_ref_setting = str(cfg.get("workflow_ref_file") or "").strip()
+    if ref_image and wf_ref_setting:
+        wf_path = Path(wf_ref_setting)
+        if not wf_path.exists():
+            raise RuntimeError(f"Configured workflow_ref_file not found: {wf_path}")
+    else:
+        wf_path = Path(cfg["workflow_file"])
+        if not wf_path.exists():
+            raise RuntimeError(
+                f"{wf_path} not found.\n"
+                "Export a ComfyUI workflow via 'Save (API Format)' and save it as workflow.json."
+            )
+
     workflow_template = load_json(wf_path)
+    needs_ref = workflow_has_placeholder(workflow_template, "{{REF_IMAGE}}")
     width = int(manifest.get("width", cfg.get("width", 576)))
     height = int(manifest.get("height", cfg.get("height", 768)))
     cooldown_sec = float(cfg.get("cooldown_sec", 0))
@@ -372,7 +597,23 @@ def run_bake(
         log("[bake] Nothing pending to bake.")
         return
 
-    log(f"[bake] Queuing {len(targets)} item(s) at {width}x{height} against {cfg['comfyui_url']} ...")
+    ref_mode = str(manifest.get("ref_mode") or "Character")
+    comfy_ref_name: str | None = None
+    if ref_image:
+        if needs_ref:
+            ref_path = Path(cfg.get("refs_dir", "refs")) / Path(ref_image).name
+            if not ref_path.is_file():
+                raise RuntimeError(f"Reference image not found on disk: {ref_path}")
+            comfy_ref_name = comfy_upload_image(cfg["comfyui_url"], ref_path)
+            log(f"[bake] Uploaded reference image -> {comfy_ref_name}")
+        else:
+            log(f"[bake] Note: ref_image is set, but {wf_path.name} has no {{{{REF_IMAGE}}}} node — baking without image conditioning.")
+    elif needs_ref:
+        raise RuntimeError(
+            f"Workflow {wf_path.name} requires '{{{{REF_IMAGE}}}}', but no global reference image is uploaded."
+        )
+
+    log(f"[bake] Queuing {len(targets)} item(s) at {width}x{height} using {wf_path.name} against {cfg['comfyui_url']} ...")
     for idx, item in enumerate(targets, start=1):
         if stop_event and stop_event.is_set():
             log("[bake] Stopped by user.")
@@ -382,7 +623,9 @@ def run_bake(
         log(f"[bake] ({idx}/{len(targets)}) {item['id']} (seed={item['seed']}) ...")
         t0 = time.time()
         try:
-            out_path = comfy_run_one(cfg, workflow_template, item, width, height)
+            out_path = comfy_run_one(
+                cfg, workflow_template, item, width, height, comfy_ref_name=comfy_ref_name, ref_mode=ref_mode
+            )
             elapsed = round(time.time() - t0, 1)
             item["status"] = "done"
             item["output_file"] = str(out_path)
@@ -429,7 +672,14 @@ def cmd_rebake(cfg: dict[str, Any], args: argparse.Namespace) -> None:
             it["error"] = None
             if args.reprompt:
                 print(f"[rebake] Re-expanding prompt for {it['id']} ...")
-                it["prompt"] = expand_item_prompt(cfg, manifest["style_guide"], it["raw"])
+                it["prompt"] = expand_item_prompt(
+                    cfg,
+                    manifest["style_guide"],
+                    it["raw"],
+                    ref_note=str(manifest.get("ref_note") or ""),
+                    ref_mode=str(manifest.get("ref_mode") or "Character"),
+                    has_ref=bool(manifest.get("ref_image")),
+                )
             matched.add(it["id"])
 
     if not matched:

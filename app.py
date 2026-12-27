@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import os
@@ -87,6 +88,50 @@ def list_lms_models() -> list[str]:
         return []
 
 
+def list_lms_vision_models() -> list[str]:
+    try:
+        out = run_cmd(["lms", "ls", "--json"], timeout=15)
+        data = json.loads(out)
+        models = []
+        for entry in data:
+            key = entry.get("modelKey") or entry.get("path") or entry.get("id")
+            etype = str(entry.get("type", "")).lower()
+            if key and etype != "embedding" and entry.get("vision") is True:
+                models.append(key)
+        return models
+    except Exception:
+        return []
+
+
+def loaded_lms_models() -> list[str]:
+    try:
+        out = run_cmd(["lms", "ps", "--json"], timeout=15)
+        data = json.loads(out)
+        if not isinstance(data, list):
+            return []
+        return [
+            str(e.get("modelKey") or e.get("identifier") or e.get("id") or "")
+            for e in data
+            if e.get("modelKey") or e.get("identifier") or e.get("id")
+        ]
+    except Exception:
+        return []
+
+
+def ensure_lms_model_exclusive(target_model: str) -> None:
+    """Ensure LM Studio is up and unload any *other* loaded model so two LLMs never stack in laptop VRAM."""
+    if not is_url_up("http://localhost:1234/v1/models"):
+        append_log("[lms] Starting LM Studio server ...")
+        run_cmd(["lms", "server", "start"], timeout=45)
+    loaded = loaded_lms_models()
+    if any(m != target_model for m in loaded):
+        append_log("[lms] Unloading previous model to free VRAM ...")
+        subprocess.run(["lms", "unload", "--all"], capture_output=True, timeout=20)
+        loaded = []
+    if target_model not in loaded:
+        append_log(f"[lms] JIT loading {target_model} ...")
+
+
 def stop_lms() -> None:
     try:
         append_log("[lms] Unloading models & stopping server ...")
@@ -165,6 +210,38 @@ def load_cfg() -> dict[str, Any]:
     return batcher.load_json(CONFIG_PATH)
 
 
+def refs_dir(cfg: dict[str, Any]) -> Path:
+    return (ROOT / cfg.get("refs_dir", "refs")).resolve()
+
+
+def active_workflow_has_ref(cfg: dict[str, Any]) -> bool:
+    for key in ("workflow_ref_file", "workflow_file"):
+        name = str(cfg.get(key) or "").strip()
+        if not name:
+            continue
+        p = ROOT / name
+        if p.is_file():
+            try:
+                if batcher.workflow_has_placeholder(batcher.load_json(p), "{{REF_IMAGE}}"):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
+def empty_manifest(cfg: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "style_hint": "",
+        "style_guide": "",
+        "ref_image": None,
+        "ref_note": "",
+        "ref_mode": "Character",
+        "width": int(cfg.get("width", 576)),
+        "height": int(cfg.get("height", 768)),
+        "items": [],
+    }
+
+
 def load_manifest(cfg: dict[str, Any]) -> dict[str, Any] | None:
     p = ROOT / cfg["manifest_file"]
     if p.exists():
@@ -230,6 +307,7 @@ class Handler(BaseHTTPRequestHandler):
                     "config": cfg,
                     "manifest": manifest,
                     "status": st,
+                    "workflow_has_ref": active_workflow_has_ref(cfg),
                     "servers": {
                         "lms": is_url_up("http://localhost:1234/v1/models", timeout=0.6),
                         "comfy": is_url_up(f"{comfy_url}/system_stats", timeout=0.6),
@@ -255,6 +333,23 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
 
+        if path.startswith("/refs/"):
+            rel = urllib.parse.unquote(path[len("/refs/") :])
+            rdir = refs_dir(load_cfg())
+            target = (rdir / Path(rel).name).resolve()
+            if not str(target).startswith(str(rdir)) or not target.is_file():
+                self.send_error(404)
+                return
+            mime, _ = mimetypes.guess_type(str(target))
+            raw = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", mime or "image/png")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
         self.send_error(404)
 
     def do_POST(self) -> None:
@@ -266,6 +361,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             for k in (
                 "lm_studio_model",
+                "vision_model",
+                "workflow_ref_file",
                 "width",
                 "height",
                 "pass1_thinking",
@@ -294,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/lms/models":
-            self.send_json({"ok": True, "models": list_lms_models()})
+            self.send_json({"ok": True, "models": list_lms_models(), "vision_models": list_lms_vision_models()})
             return
 
         if path == "/api/lms/stop":
@@ -325,26 +422,120 @@ class Handler(BaseHTTPRequestHandler):
             batcher.save_json(CONFIG_PATH, cfg)
 
             def job() -> None:
-                if not is_url_up("http://localhost:1234/v1/models"):
-                    append_log("[lms] Starting LM Studio server ...")
-                    run_cmd(["lms", "server", "start"], timeout=45)
                 model = cfg.get("lm_studio_model")
                 if model:
-                    append_log(f"[lms] Loading {model} ...")
-                    run_cmd(["lms", "load", model, "--yes"], timeout=120)
+                    ensure_lms_model_exclusive(model)
+                    if model not in loaded_lms_models():
+                        append_log(f"[lms] Loading {model} ...")
+                        run_cmd(["lms", "load", model, "--yes"], timeout=120)
+                elif not is_url_up("http://localhost:1234/v1/models"):
+                    append_log("[lms] Starting LM Studio server ...")
+                    run_cmd(["lms", "server", "start"], timeout=45)
                 batcher.run_init(cfg, style_hint, raw_items, progress_cb=append_log, stop_event=STOP_EVENT)
 
             started = start_bg("init", job)
             self.send_json({"ok": started})
             return
 
+        if path == "/api/ref/upload":
+            filename = str(body.get("filename") or "").strip()
+            data_str = str(body.get("data") or "").strip()
+            if not filename or not data_str:
+                self.send_json({"ok": False, "error": "Missing filename or image data."}, 400)
+                return
+            safe_name = Path(filename).name
+            ext = Path(safe_name).suffix.lower()
+            if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+                self.send_json({"ok": False, "error": "Unsupported image type (use PNG, JPG, or WEBP)."}, 400)
+                return
+            if "," in data_str and data_str.startswith("data:"):
+                data_str = data_str.split(",", 1)[1]
+            try:
+                raw_bytes = base64.b64decode(data_str, validate=True)
+            except Exception:
+                self.send_json({"ok": False, "error": "Invalid base64 image payload."}, 400)
+                return
+            if len(raw_bytes) > 20 * 1024 * 1024:
+                self.send_json({"ok": False, "error": "Reference image exceeds 20 MB limit."}, 400)
+                return
+            rdir = refs_dir(cfg)
+            rdir.mkdir(parents=True, exist_ok=True)
+            (rdir / safe_name).write_bytes(raw_bytes)
+            manifest = load_manifest(cfg) or empty_manifest(cfg)
+            manifest["ref_image"] = safe_name
+            if "ref_note" in body:
+                manifest["ref_note"] = str(body["ref_note"])
+            batcher.save_json(ROOT / cfg["manifest_file"], manifest)
+            append_log(f"[ref] Saved global reference: {safe_name}")
+            self.send_json({"ok": True, "ref_image": safe_name})
+            return
+
+        if path == "/api/ref/clear":
+            manifest = load_manifest(cfg)
+            if manifest:
+                manifest["ref_image"] = None
+                if body.get("clear_note"):
+                    manifest["ref_note"] = ""
+                batcher.save_json(ROOT / cfg["manifest_file"], manifest)
+                append_log("[ref] Cleared global reference.")
+            self.send_json({"ok": True})
+            return
+
+        if path == "/api/ref/describe":
+            manifest = load_manifest(cfg)
+            ref_image = manifest.get("ref_image") if manifest else None
+            if not ref_image:
+                self.send_json({"ok": False, "error": "No global reference image uploaded."}, 400)
+                return
+            ref_path = refs_dir(cfg) / Path(ref_image).name
+            if not ref_path.is_file():
+                self.send_json({"ok": False, "error": f"Reference file missing: {ref_path.name}"}, 404)
+                return
+            vmodel = str(body.get("model") or cfg.get("vision_model") or "").strip()
+            if not vmodel:
+                vmodels = list_lms_vision_models()
+                vmodel = vmodels[0] if vmodels else str(cfg.get("lm_studio_model") or "")
+            if not vmodel:
+                self.send_json({"ok": False, "error": "No vision model selected or found in LM Studio."}, 400)
+                return
+            cfg["vision_model"] = vmodel
+            batcher.save_json(CONFIG_PATH, cfg)
+            ref_mode = str(body.get("ref_mode") or manifest.get("ref_mode") or "Character")
+            user_hint = str(body.get("ref_note") if "ref_note" in body else manifest.get("ref_note") or "").strip()
+
+            def job() -> None:
+                ensure_lms_model_exclusive(vmodel)
+                append_log(f"[ref] Describing {ref_path.name} ({ref_mode}) with {vmodel} ...")
+                desc = batcher.describe_ref_image(
+                    load_cfg(), ref_path, ref_mode=ref_mode, model_override=vmodel, user_hint=user_hint
+                )
+                if not desc:
+                    raise RuntimeError(f"{vmodel} returned an empty description.")
+                m = load_manifest(load_cfg()) or empty_manifest(load_cfg())
+                m["ref_note"] = desc
+                batcher.save_json(ROOT / cfg["manifest_file"], m)
+                append_log(f"[ref] Updated ref_note ({len(desc)} chars).")
+
+            started = start_bg("describe-ref", job)
+            self.send_json({"ok": started, "model": vmodel})
+            return
+
         if path == "/api/item/update":
             manifest = load_manifest(cfg)
             if not manifest:
-                self.send_json({"ok": False, "error": "No manifest.json"}, 404)
-                return
+                if "ref_note" in body or "style_guide" in body or "ref_mode" in body:
+                    manifest = empty_manifest(cfg)
+                else:
+                    self.send_json({"ok": False, "error": "No manifest.json"}, 404)
+                    return
             if "style_guide" in body:
                 manifest["style_guide"] = str(body["style_guide"])
+            if "ref_note" in body:
+                manifest["ref_note"] = str(body["ref_note"])
+            if "ref_mode" in body:
+                rm = str(body["ref_mode"]).strip()
+                if rm in ("Character", "Style", "Character & Style"):
+                    manifest["ref_mode"] = rm
             item_id = body.get("id")
             if item_id:
                 for it in manifest["items"]:
@@ -478,8 +669,18 @@ class Handler(BaseHTTPRequestHandler):
                 m = load_manifest(cfg)
                 for it in m["items"]:
                     if it["id"] == item_id:
+                        model = cfg.get("lm_studio_model")
+                        if model:
+                            ensure_lms_model_exclusive(model)
                         append_log(f"[reprompt] Rewriting {item_id} (thinking={'ON' if cfg.get('pass2_thinking') else 'OFF'}) ...")
-                        it["prompt"] = batcher.expand_item_prompt(cfg, m["style_guide"], it["raw"])
+                        it["prompt"] = batcher.expand_item_prompt(
+                            cfg,
+                            m["style_guide"],
+                            it["raw"],
+                            ref_note=str(m.get("ref_note") or ""),
+                            ref_mode=str(m.get("ref_mode") or "Character"),
+                            has_ref=bool(m.get("ref_image")),
+                        )
                         it["status"] = "pending"
                         batcher.save_json(ROOT / cfg["manifest_file"], m)
                         append_log(f"[reprompt] Updated {item_id}.")
@@ -525,8 +726,18 @@ class Handler(BaseHTTPRequestHandler):
                             it["status"] = "pending"
                             it["error"] = None
                             if reprompt:
+                                model = cfg.get("lm_studio_model")
+                                if model:
+                                    ensure_lms_model_exclusive(model)
                                 append_log(f"[rebake] Rewriting prompt for {it['id']} ...")
-                                it["prompt"] = batcher.expand_item_prompt(cfg, m["style_guide"], it["raw"])
+                                it["prompt"] = batcher.expand_item_prompt(
+                                    cfg,
+                                    m["style_guide"],
+                                    it["raw"],
+                                    ref_note=str(m.get("ref_note") or ""),
+                                    ref_mode=str(m.get("ref_mode") or "Character"),
+                                    has_ref=bool(m.get("ref_image")),
+                                )
                             target_set.add(it["id"])
                 batcher.save_json(ROOT / cfg["manifest_file"], m)
                 if target_set:

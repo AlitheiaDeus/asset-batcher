@@ -50,6 +50,12 @@
   .item-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .item-id { font-size: 12px; color: var(--muted); word-break: break-word; }
   .row-actions { display: grid; gap: 5px; }
+  .ref-bar { display: grid; grid-template-columns: 72px 1fr; gap: 12px; align-items: center; margin-top: 10px; padding: 10px; background: #0c0e12; border: 1px solid var(--line); border-radius: 8px; }
+  .ref-thumb { width: 72px; height: 96px; background: #14171f; border: 1px dashed var(--line); border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 11px; text-align: center; cursor: pointer; }
+  .ref-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .ref-controls { display: grid; gap: 6px; }
+  .ref-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); }
+  .ref-warn { color: var(--warn); }
   .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
   .card { background: #0c0e12; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; }
   .card:hover { border-color: var(--accent); }
@@ -93,6 +99,26 @@
     <h2>1. Setup</h2>
     <label>Style Vibe</label>
     <textarea id="style-hint" rows="2" placeholder="dark obsidian and antique hammered gold illustration..."></textarea>
+    <div class="ref-bar">
+      <div id="ref-thumb" class="ref-thumb" title="Click to upload reference image" onclick="$('ref-file').click()">No ref</div>
+      <div class="ref-controls">
+        <div class="ref-meta">
+          <input id="ref-file" type="file" accept="image/png,image/jpeg,image/webp" style="display:none" onchange="uploadRef(this)" />
+          <button type="button" onclick="$('ref-file').click()" id="btn-ref-upload">Upload Ref</button>
+          <select id="ref-mode" style="width:auto;padding:6px 8px" onchange="api('/api/item/update',{ref_mode:this.value}).then(()=>toast('Ref mode: '+this.value))">
+            <option value="Character">Character</option>
+            <option value="Style">Style</option>
+            <option value="Character & Style">Character &amp; Style</option>
+          </select>
+          <select id="vision-model" style="width:auto;max-width:220px;padding:6px 8px" title="Vision model for Describe Ref" onchange="api('/api/config',{vision_model:this.value}).then(()=>toast('Vision model saved'))"></select>
+          <button type="button" id="btn-ref-describe" onclick="describeRef()" disabled title="Use selected vision model to describe reference image into ref note">Describe Ref</button>
+          <button type="button" class="danger" id="btn-ref-clear" onclick="clearRef()" disabled title="Clear reference image">×</button>
+          <span id="ref-name">No global reference image</span>
+          <span id="ref-wf-hint" class="ref-warn" style="display:none">Prompt-only until a workflow with <code>{{REF_IMAGE}}</code> is set</span>
+        </div>
+        <input id="ref-note" placeholder="How to use reference (e.g. keep this face and hair, match palette)..." onchange="api('/api/item/update',{ref_note:this.value}).then(()=>toast('Ref note saved'))" />
+      </div>
+    </div>
     <label style="margin-top:10px">Item Ideas (one per line)</label>
     <div class="items-wrap">
       <textarea id="items-text" onfocus="this.style.height='auto';this.style.height=(this.scrollHeight+4)+'px'" onblur="this.style.height='200px'" placeholder="- a man on a scooter with action lines&#10;- frog in a well, with a hat, a business frog"></textarea>
@@ -198,8 +224,8 @@
       <div class="row">
         <button onclick="saveModalPrompt()">Save Prompt</button>
         <button onclick="copyImageById(activeItemId)">Copy PNG</button>
-        <button class="primary" onclick="rebakeModal(false)">Rebake</button>
-        <button onclick="rebakeModal(true)">Rewrite + Rebake</button>
+        <button id="m-btn-bake" class="primary" onclick="rebakeModal(false)">Rebake</button>
+        <button id="m-btn-reprompt" onclick="rebakeModal(true)">Rewrite + Rebake</button>
       </div>
     </div>
   </div>
@@ -310,14 +336,63 @@ function autoSizeAll() {
   });
 }
 
-async function loadModels() {
+async function loadModels(quiet) {
   const r = await api('/api/lms/models', {});
   if (r.models && r.models.length) {
     const sel = $('lms-model');
     const prev = sel.value;
     sel.innerHTML = r.models.map(m => `<option value="${m}">${m}</option>`).join('');
     if (r.models.includes(prev)) sel.value = prev;
-    toast(`Loaded ${r.models.length} model(s)`);
+  }
+  if (r.vision_models) {
+    const vsel = $('vision-model');
+    const prevV = vsel.value || currentState?.config?.vision_model || '';
+    vsel.innerHTML = r.vision_models.length
+      ? r.vision_models.map(m => `<option value="${m}">${m}</option>`).join('')
+      : `<option value="">No vision model</option>`;
+    if (r.vision_models.includes(prevV)) vsel.value = prevV;
+  }
+  if (!quiet && r.models && r.models.length) {
+    toast(`Loaded ${r.models.length} model(s), ${(r.vision_models || []).length} vision`);
+  }
+}
+
+async function uploadRef(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const r = await api('/api/ref/upload', {
+      filename: file.name,
+      data: reader.result,
+      ref_note: $('ref-note').value,
+    });
+    input.value = '';
+    if (r.ok) {
+      $('ref-thumb').dataset.file = '';
+      toast(`Uploaded ${r.ref_image}`);
+      refresh();
+    } else {
+      toast(r.error || 'Upload failed');
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
+async function clearRef() {
+  await api('/api/ref/clear', {});
+  toast('Reference cleared');
+  refresh();
+}
+
+async function describeRef() {
+  const model = $('vision-model').value;
+  const r = await api('/api/ref/describe', { model, ref_mode: $('ref-mode').value, ref_note: $('ref-note').value });
+  if (r.ok) {
+    toast(`Describing with ${r.model}...`);
+    refresh();
+  } else {
+    toast(r.error || 'Describe failed');
   }
 }
 
@@ -395,6 +470,10 @@ function openModal(it) {
   $('m-seed').textContent = `Seed: ${it.seed} · Status: ${it.status}`;
   $('m-prompt').value = it.prompt || '';
   $('m-img').src = it.output_file ? `/output/${it.output_file.split(/[\\/]/).pop()}?v=${it.seed}_${it.status}` : '';
+  const hasPrompt = !!(it.prompt && it.prompt.trim());
+  const hasImg = !!it.output_file;
+  $('m-btn-bake').textContent = hasImg ? 'Rebake' : 'Bake';
+  $('m-btn-reprompt').textContent = `${hasPrompt ? 'Rewrite' : 'Write'} + ${hasImg ? 'Rebake' : 'Bake'}`;
   $('modal').showModal();
 }
 
@@ -405,10 +484,15 @@ async function saveModalPrompt() {
 }
 
 async function rebakeModal(reprompt) {
-  await api('/api/item/update', { id: activeItemId, prompt: $('m-prompt').value });
+  const promptVal = $('m-prompt').value;
+  const it = (currentState?.manifest?.items || []).find(x => x.id === activeItemId);
+  const hasPrompt = !!(promptVal && promptVal.trim());
+  const hasImg = !!(it && it.output_file);
+  await api('/api/item/update', { id: activeItemId, prompt: promptVal });
   await api('/api/rebake', { ids: [activeItemId], reprompt });
   $('modal').close();
-  toast(reprompt ? 'Rewriting + rebaking...' : 'Rebaking...');
+  const bakeMsg = hasImg ? 'rebaking' : 'baking';
+  toast(reprompt ? `${hasPrompt ? 'Rewriting' : 'Writing'} + ${bakeMsg}...` : `${hasImg ? 'Rebaking' : 'Baking'}...`);
   refresh();
 }
 
@@ -429,6 +513,10 @@ function render(s) {
   if (!hydrated && config) {
     hydrated = true;
     $('lms-model').innerHTML = `<option value="${config.lm_studio_model}">${config.lm_studio_model}</option>`;
+    if (config.vision_model) {
+      $('vision-model').innerHTML = `<option value="${config.vision_model}">${config.vision_model}</option>`;
+    }
+    loadModels(true);
     $('resolution').value = `${config.width}x${config.height}`;
     $('cooldown').value = config.cooldown_sec ?? 5;
     $('sprint-size').value = config.sprint_size ?? 10;
@@ -437,7 +525,45 @@ function render(s) {
       $('style-hint').value = manifest.style_hint || '';
       $('items-text').value = (manifest.items || []).map(i => `- ${i.raw}`).join('\n');
       $('style-guide').value = manifest.style_guide || '';
+      $('ref-note').value = manifest.ref_note || '';
+      $('ref-mode').value = manifest.ref_mode || 'Character';
     }
+  }
+
+  const sg = $('style-guide');
+  const nextSg = manifest ? (manifest.style_guide || '') : '';
+  if (document.activeElement !== sg && sg.value !== nextSg) {
+    sg.value = nextSg;
+  }
+  const rn = $('ref-note');
+  const nextRn = manifest ? (manifest.ref_note || '') : '';
+  if (document.activeElement !== rn && rn.value !== nextRn) {
+    rn.value = nextRn;
+  }
+
+  const refImg = manifest ? manifest.ref_image : null;
+  const refThumb = $('ref-thumb');
+  const nextRefSrc = refImg ? `/refs/${encodeURIComponent(refImg)}` : '';
+  if (refImg) {
+    if (refThumb.dataset.file !== refImg) {
+      refThumb.dataset.file = refImg;
+      refThumb.innerHTML = `<img src="${nextRefSrc}?t=${Date.now()}" alt="ref" />`;
+    }
+    $('ref-name').textContent = refImg;
+    $('btn-ref-upload').textContent = 'Replace Ref';
+    $('btn-ref-clear').disabled = false;
+    $('btn-ref-describe').disabled = !!status.busy;
+    $('ref-wf-hint').style.display = s.workflow_has_ref ? 'none' : '';
+  } else {
+    if (refThumb.dataset.file) {
+      refThumb.dataset.file = '';
+      refThumb.textContent = 'No ref';
+    }
+    $('ref-name').textContent = 'No global reference image';
+    $('btn-ref-upload').textContent = 'Upload Ref';
+    $('btn-ref-clear').disabled = true;
+    $('btn-ref-describe').disabled = true;
+    $('ref-wf-hint').style.display = 'none';
   }
 
   const items = manifest ? (manifest.items || []) : [];
@@ -476,8 +602,8 @@ function render(s) {
         </div>
         <textarea rows="2" oninput="this.style.height='auto';this.style.height=(this.scrollHeight+2)+'px'" onchange="api('/api/item/update',{id:'${it.id}',prompt:this.value}).then(()=>toast('Saved'))">${(it.prompt||'').replace(/</g,'&lt;')}</textarea>
         <div class="row-actions">
-          <button onclick="api('/api/item/reprompt',{id:'${it.id}'}).then(()=>{toast('Rewriting...');refresh();})">Rewrite</button>
-          <button onclick="api('/api/rebake',{ids:['${it.id}']}).then(()=>{toast('Rebaking...');refresh();})">Rebake</button>
+          <button onclick="api('/api/item/reprompt',{id:'${it.id}'}).then(()=>{toast('${it.prompt && it.prompt.trim() ? 'Rewriting...' : 'Writing...'}');refresh();})">${it.prompt && it.prompt.trim() ? 'Rewrite' : 'Write'}</button>
+          <button onclick="api('/api/rebake',{ids:['${it.id}']}).then(()=>{toast('${file ? 'Rebaking...' : 'Baking...'}');refresh();})">${file ? 'Rebake' : 'Bake'}</button>
           <button onclick="copyImageById('${it.id}')" ${file ? '' : 'disabled'}>Copy PNG</button>
           <button class="danger" onclick="deleteItem('${it.id}')" title="Delete item">×</button>
         </div>

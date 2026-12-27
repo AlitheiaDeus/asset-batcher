@@ -17,6 +17,7 @@ node_modules/
 
 # Runtime artifacts & local config
 output/
+refs/
 manifest.json
 config.json
 .agents/
